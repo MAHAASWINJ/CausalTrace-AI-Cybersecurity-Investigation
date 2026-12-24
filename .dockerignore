@@ -1,0 +1,16 @@
+.git
+.env
+.env.*
+!.env.example
+**/.venv
+**/node_modules
+**/__pycache__
+**/.pytest_cache
+**/.ruff_cache
+backend/var
+backend/*.db
+ml-models/*.joblib
+frontend/dist
+frontend/test-results
+frontend/playwright-report
+docs/screenshots

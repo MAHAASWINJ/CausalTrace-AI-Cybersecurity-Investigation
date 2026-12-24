@@ -130,6 +130,45 @@ def retrieve(db: Session, query: str, *, top_k: int | None = None, source_types:
     return [h for h in hits if h.score >= floor][:k]
 
 
+RRF_K = 60
+RRF_CONTEXT_WEIGHT = 0.5  # the analyst's own question outweighs the evidence-derived expansion
+
+
+def rrf_merge(primary: list, secondary: list, key) -> list:
+    """Reciprocal-rank fusion of two ranked lists (primary weighted 1.0, secondary RRF_CONTEXT_WEIGHT)."""
+    score: dict = {}
+    item: dict = {}
+    for weight, ranked in ((1.0, primary), (RRF_CONTEXT_WEIGHT, secondary)):
+        for r, h in enumerate(ranked):
+            k = key(h)
+            score[k] = score.get(k, 0.0) + weight / (RRF_K + r + 1)
+            item.setdefault(k, h)
+    return [item[k] for k in sorted(score, key=lambda k: -score[k])]
+
+
+CONTEXT_DEPENDENT = re.compile(
+    r"\b(this|the|current|reconstructed)\s+(incident|investigation|case|attack|activity|hypothesis)\b|"
+    r"\b(relevant|applicable)\b.*\b(techniques?|tactics?|att&ck|mitre)\b|\bwhat should\b|\bnext steps?\b|"
+    r"\bremediat\w*\b|\brecommend\w*\b", re.I)
+
+
+def needs_context_expansion(question: str) -> bool:
+    """Questions that can only be answered with incident context ("which techniques are relevant to this
+    incident?") benefit from evidence-aware query expansion; questions that name the behaviour themselves
+    are hurt by it (see docs/research/results, v2). Rule derived from the v2 test results — not yet
+    validated on an independent query set."""
+    return bool(CONTEXT_DEPENDENT.search(question))
+
+
+def fused_retrieve(db: Session, question: str, expansion: str, *, top_k: int | None = None,
+                   source_types: list[str] | None = None, document_ids: list[int] | None = None) -> list[Hit]:
+    """Evidence-aware retrieval with question routing: context-dependent questions are expanded with the
+    investigation's hypothesis context; specific questions are retrieved as asked."""
+    k = top_k or get_settings().rag_top_k
+    query = f"{question} {expansion}" if expansion.strip() and needs_context_expansion(question) else question
+    return retrieve(db, query, top_k=k, source_types=source_types, document_ids=document_ids)
+
+
 def investigation_context(db: Session, inv: Investigation, question: str) -> dict[str, Any]:
     hyps = list(db.scalars(select(Hypothesis).where(Hypothesis.investigation_id == inv.id)
                            .order_by(Hypothesis.rank).limit(5)))
@@ -367,7 +406,7 @@ def answer(db: Session, question: str, *, investigation: Investigation | None = 
     if ctx and ctx["hypotheses"]:  # evidence-aware query expansion
         top = ctx["hypotheses"][0]
         expansion = " " + " ".join(t["name"] for t in top.mitre_techniques[:4]) + " " + top.title
-    hits = retrieve(db, question + expansion, top_k=top_k, source_types=source_types, document_ids=document_ids)
+    hits = fused_retrieve(db, question, expansion, top_k=top_k, source_types=source_types, document_ids=document_ids)
     flagged = [h for h in hits if h.injection_reasons]
     if flagged:
         warnings.append(f"{len(flagged)} retrieved passage(s) contain instruction-like text; they were down-weighted "
@@ -403,4 +442,5 @@ def answer(db: Session, question: str, *, investigation: Investigation | None = 
                         + ", ".join(grounding["invalid_citations_removed"]))
     return {"answer": cleaned, "mode": mode, "provider": status, "citations": citations, "evidence_refs": evidence_refs,
             "hypothesis_refs": hyp_refs, "grounding": grounding, "warnings": warnings,
-            "retrieval": {"query_expansion": expansion.strip(), "n_hits": len(hits), "alpha": ALPHA}}
+            "retrieval": {"query_expansion": expansion.strip() if needs_context_expansion(question) else "",
+                          "n_hits": len(hits), "alpha": ALPHA}}

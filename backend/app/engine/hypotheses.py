@@ -47,7 +47,7 @@ import numpy as np
 from app.engine.causal import AssociationModel, grade_link
 from app.engine.entities import is_private_ip
 from app.engine.graph import TS_TOLERANCE
-from app.engine.profiles import Profile
+from app.engine.profiles import Profile, periodic_type
 from app.engine.reliability import BAD_OUTCOMES, evidential_weight
 from app.engine.types import Evidence, HypothesisResult, ReliabilityResult, StageMatch
 from app.services.preprocessing_service import SENSITIVE_PATH, SUSPICIOUS_PROCESS
@@ -170,7 +170,7 @@ def _hour(e: Evidence) -> float | None:
 
 
 def _periodic(e: Evidence, ctx: AnalysisContext) -> bool:
-    return ctx.profile.is_periodic(e.user or e.device, e.event_type, _hour(e))
+    return ctx.profile.is_periodic(e.user or e.device, periodic_type(e), _hour(e))
 
 
 def _text(e: Evidence) -> str:
@@ -357,10 +357,13 @@ def p_transfer(e, ctx, prior):
 
 
 def p_admin_change(e, ctx, prior):
-    if e.event_type in ("privilege_change", "account_change") and ctx.profile.habitual_privileged(e.user, e.timestamp) \
-            and _business_hours(e):
-        return 1.0 if TICKET.search(_text(e)) else 0.8
-    return None
+    if e.event_type not in ("privilege_change", "account_change") or not _business_hours(e):
+        return None
+    ticket = bool(TICKET.search(_text(e)))
+    if ctx.profile.habitual_privileged(e.user, e.timestamp):
+        return 1.0 if ticket else 0.8
+    # change-management evidence supports authorisation even for a first observed change
+    return 0.7 if ticket else None
 
 
 def p_admin_logon(e, ctx, prior):
@@ -426,11 +429,15 @@ def c_failures_from_own_device(e, ctx, prior):
 
 
 def c_admin_pattern(e, ctx, prior):
-    if e.event_type in ("privilege_change", "account_change") and ctx.profile.habitual_privileged(e.user, e.timestamp) and \
-            _business_hours(e):
-        s = 0.9 if TICKET.search(_text(e)) else 0.7
+    if e.event_type not in ("privilege_change", "account_change") or not _business_hours(e):
+        return None
+    ticket = bool(TICKET.search(_text(e)))
+    if ctx.profile.habitual_privileged(e.user, e.timestamp):
+        s = 0.9 if ticket else 0.7
         return s, "Change made by an account that routinely performs administrative changes, in business hours" + \
-            (", with a change-ticket reference." if s > 0.8 else ".")
+            (", with a change-ticket reference." if ticket else ".")
+    if ticket:
+        return 0.6, "Change made in business hours with a change-ticket reference (first observed change by this account)."
     return None
 
 
@@ -925,11 +932,49 @@ def score_hypotheses(ctx: AnalysisContext, templates: list[Template] | None = No
             lo, hi = _bootstrap(m, ctx, temporal, entity, conf)
             results.append(_build_result(t, m, ctx, f, z, conf, lo, hi, ms, ok, total))
     results.sort(key=lambda r: (-r.confidence, r.template_key))
+    _apply_subsumption(results)
     total_c = sum(r.confidence for r in results) or 1.0
     for i, r in enumerate(results, start=1):
         r.rank = i
         r.relative_plausibility = round(r.confidence / total_c, 4)
     return results
+
+
+SUBSUME_OVERLAP = 0.8      # share of A's supporting records that B also uses
+SUBSUME_MARGIN = 0.10      # B's confidence may be at most this much lower than A's
+
+
+def _subsumes(b: HypothesisResult, a: HypothesisResult) -> bool:
+    """B subsumes A when B (same polarity) uses almost all of A's supporting evidence, explains more of
+    the anomalous evidence, and is about as plausible — the more complete explanation is preferred."""
+    if a.is_benign != b.is_benign or not a.supporting:
+        return False
+    overlap = len(set(a.supporting) & set(b.supporting)) / len(a.supporting)
+    return (overlap >= SUBSUME_OVERLAP
+            and b.score_components.get("explain", 0) > a.score_components.get("explain", 0) + 0.02
+            and b.confidence >= a.confidence - SUBSUME_MARGIN)
+
+
+def _apply_subsumption(results: list[HypothesisResult]) -> None:
+    """Rank a more complete explanation above the hypotheses it contains (abductive subsumption).
+    Confidences are unchanged; the component hypothesis is annotated."""
+    for _ in range(len(results)):
+        moved = False
+        for i in range(len(results)):
+            for j in range(i + 1, len(results)):
+                a, b = results[i], results[j]
+                if _subsumes(b, a) and not _subsumes(a, b):
+                    results.insert(i, results.pop(j))
+                    a.score_components["subsumed_by"] = f"{b.template_key}|{b.anchor}"
+                    a.reasoning.append(f"Ranked below '{b.title}', which uses at least {SUBSUME_OVERLAP:.0%} of this "
+                                       "hypothesis' supporting evidence and explains more of the anomalous evidence "
+                                       "(subsumption).")
+                    moved = True
+                    break
+            if moved:
+                break
+        if not moved:
+            return
 
 
 def _bootstrap(m: _Matched, ctx: AnalysisContext, temporal: float, entity: float, point: float) -> tuple[float, float]:

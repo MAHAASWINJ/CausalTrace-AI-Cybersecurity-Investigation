@@ -23,6 +23,7 @@ Edges are directed by observed time only. ``causal_level`` is graded separately
 from __future__ import annotations
 
 import math
+from bisect import bisect_left, bisect_right
 from collections import defaultdict
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -274,31 +275,46 @@ def expand_related(
     threshold. Returns event_id -> {score, via, shared} for *new* events."""
     cfg = config or GraphConfig()
     thr = cfg.min_confidence if threshold is None else threshold
-    pool_sorted = sorted((e for e in pool if e.ts is not None), key=lambda e: e.ts)
+    pool_sorted = sorted((e for e in pool if e.ts is not None), key=lambda e: (e.ts, e.id))
     pool_by_id = {e.id: e for e in pool_sorted}
     index: dict[str, list[Evidence]] = defaultdict(list)
     for e in pool_sorted:
         for v in set(e.entity_keys().values()):
             index[v].append(e)
+    index_ts = {v: [e.ts for e in evs] for v, evs in index.items()}
+    # Hub entities (e.g. a file server's address) touch a large share of all events and carry little
+    # linking information; they still contribute to pair scores but are not used to generate candidates.
+    hub_limit = max(200, int(0.05 * len(pool_sorted)))
     current = {e.id: e for e in seeds}
-    frontier = list(seeds)
+    frontier = sorted(seeds, key=lambda e: e.id)
     added: dict[int, dict[str, Any]] = {}
     for _ in range(hops):
         best: dict[int, tuple[float, int, list[str]]] = {}
+        scored: set[tuple[int, int]] = set()
         for s in frontier:
             if s.ts is None:
                 continue
             ws = evidential_weight(reliability.get(s.id))
-            for v in set(s.entity_keys().values()):
-                for c in index.get(v, ()):
-                    if c.id in current or abs(c.ts - s.ts) > cfg.window_seconds:
+            for v in sorted(set(s.entity_keys().values())):  # deterministic order (hash-seed independent)
+                evs = index.get(v, ())
+                if len(evs) > hub_limit:
+                    continue
+                lo = bisect_left(index_ts[v], s.ts - cfg.window_seconds)
+                hi = bisect_right(index_ts[v], s.ts + cfg.window_seconds)
+                for c in evs[lo:hi]:
+                    if c.id in current or (s.id, c.id) in scored:
                         continue
+                    scored.add((s.id, c.id))
                     ps = pair_score(s, c, ws, evidential_weight(reliability.get(c.id)), cfg)
-                    if ps and ps.confidence >= thr and ps.confidence > best.get(c.id, (0,))[0]:
+                    if not ps or ps.confidence < thr:
+                        continue
+                    prev = best.get(c.id)
+                    # keep the strongest link; ties go to the lowest seed id (deterministic)
+                    if prev is None or ps.confidence > prev[0] or (ps.confidence == prev[0] and s.id < prev[1]):
                         best[c.id] = (ps.confidence, s.id, ps.shared)
         if not best:
             break
-        ranked = sorted(best.items(), key=lambda kv: kv[1][0], reverse=True)
+        ranked = sorted(best.items(), key=lambda kv: (-kv[1][0], kv[0]))
         frontier = []
         for cid, (score, via, shared) in ranked:
             if len(current) >= max_events:

@@ -20,6 +20,14 @@ from app.engine.entities import is_private_ip
 from app.engine.types import Evidence
 
 
+def periodic_type(e: Evidence) -> str:
+    """Activity signature used for periodicity: a recurring job connects to the *same* destination,
+    so network connections are keyed by destination as well as by type."""
+    if e.event_type == "network_connection" and e.dst_ip:
+        return f"network_connection->{e.dst_ip}"
+    return e.event_type
+
+
 def _day(at: datetime | date | None) -> date | None:
     if at is None:
         return None
@@ -84,7 +92,7 @@ def build_profile(history: list[Evidence]) -> Profile:
             h = e.timestamp.hour + e.timestamp.minute / 60
             if e.user:
                 hours[e.user].append(h)
-            occurrences[(key, e.event_type)].append((day.isoformat(), h))
+            occurrences[(key, periodic_type(e))].append((day.isoformat(), h))
         if day and e.user and e.event_type in ("login_success", "file_access", "process_start") and e.device:
             p.user_device_days[e.user][e.device].add(day)
         if day and e.user and e.src_ip and e.event_type in ("login_success", "login_failure"):

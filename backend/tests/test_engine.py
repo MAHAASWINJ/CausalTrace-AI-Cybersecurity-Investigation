@@ -214,6 +214,48 @@ def test_counterfactual_analyses(detector):
     assert all(e.id > 0 for e in ctx.items)
 
 
+def test_expansion_and_reconstruction_are_order_independent(detector):
+    """Results must not depend on input order (or on Python's per-process hash seed)."""
+    import random as _r
+
+    L = load_scenario("contradictory", 8, detector)
+    ev = L.evidence
+    seeds = sorted(ev, key=lambda e: -(e.anomaly_score or 0))[:10]
+    prof = build_profile(ev)
+    rel = compute_reliability(ev, context=ev, profile=prof)
+    a = expand_related(seeds, ev, rel)
+    shuffled = ev[:]
+    _r.Random(3).shuffle(shuffled)
+    b = expand_related(list(reversed(seeds)), shuffled, rel)
+    assert a == b
+    items = seeds + [e for e in ev if e.id in a]
+    r1 = reconstruct(items, ev, profile=prof)
+    r2 = reconstruct(list(reversed(items)), shuffled, profile=prof)
+    assert [(h.template_key, h.anchor, h.confidence) for h in r1.hypotheses] == \
+           [(h.template_key, h.anchor, h.confidence) for h in r2.hypotheses]
+
+
+def test_subsumption_prefers_the_more_complete_explanation(detector):
+    _, _, rec = _investigate("multi_stage", 7, detector)
+    keys = [h.template_key for h in rec.hypotheses]
+    assert keys.index("multi_stage_intrusion") < keys.index("credential_compromise")
+    cred = next(h for h in rec.hypotheses if h.template_key == "credential_compromise")
+    if "subsumed_by" in cred.score_components:
+        assert any("subsumption" in r for r in cred.reasoning)
+
+
+def test_change_ticket_supports_first_time_admin_change():
+    from app.engine.hypotheses import AnalysisContext, c_admin_pattern, p_admin_change
+
+    e = ev(1, 0, "privilege_change", user="it.newadmin", device="adm-03", resource="group:x", outcome="success",
+           message="Added user to helpdesk (ticket CHG-4821)")
+    ctx = AnalysisContext([e], {}, build_profile([e]))
+    assert p_admin_change(e, ctx, {}) == 0.7
+    assert c_admin_pattern(e, ctx, {})[0] == 0.6
+    no_ticket = dataclasses.replace(e, message="Added user to helpdesk")
+    assert p_admin_change(no_ticket, ctx, {}) is None
+
+
 def test_influential_evidence_matters_more_than_unrelated_noise(detector):
     """Removing the records the importance analysis ranks most influential must lower the top
     hypothesis more than removing the same number of records that do not support it."""

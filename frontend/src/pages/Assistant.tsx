@@ -1,7 +1,7 @@
-import { AlertTriangle, Bot, ExternalLink, FileText, Send, ShieldCheck, Sparkles, UserRound } from "lucide-react";
+import { AlertTriangle, Bot, ExternalLink, FileText, GitCompare, Send, ShieldCheck, Sparkles, UserRound, X } from "lucide-react";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import Markdown from "react-markdown";
-import { useSearchParams } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import { EventDetailDrawer } from "@/components/EventDetail";
 import { PageHeader } from "@/components/layout/AppShell";
 import { Button } from "@/components/ui/button";
@@ -19,9 +19,10 @@ const SUGGESTIONS = [
   "What evidence is missing?",
   "Which event has the greatest influence on the conclusion?",
   "What should the analyst investigate next?",
+  "How does this case differ from previous cases?",
 ];
 
-interface Turn { q: string; a?: RagAnswer; error?: string; investigation: number | null }
+interface Turn { q: string; a?: RagAnswer; error?: string; investigation: number | null; compare: number[] }
 
 function modeBadge(a: RagAnswer) {
   if (a.mode.startsWith("llm:")) return <Badge tone="accent"><Sparkles className="size-3" />AI model · {a.mode.split(":").slice(1).join(":")}</Badge>;
@@ -41,6 +42,7 @@ export default function AssistantPage() {
   const { data: invs } = useApi<Investigation[]>("/investigations");
   const { data: status } = useApi<RagStatus>("/rag/status");
   const localModel = status?.llm.provider === "ollama";
+  const [compare, setCompare] = useState<number[]>([]);
   const [q, setQ] = useState("");
   const [turns, setTurns] = useState<Turn[]>([]);
   const [busy, setBusy] = useState(false);
@@ -54,13 +56,14 @@ export default function AssistantPage() {
 
   async function ask(question: string) {
     if (!question.trim()) return;
-    const turn: Turn = { q: question.trim(), investigation: inv ? Number(inv) : null };
+    const turn: Turn = { q: question.trim(), investigation: inv ? Number(inv) : null, compare: compare.filter((c) => String(c) !== inv) };
     setTurns((t) => [...t, turn]);
     setQ("");
     setBusy(true);
     try {
       // a local CPU model can take a minute or two; allow up to 6 minutes
-      const { data } = await api.post<RagAnswer>("/rag/query", { question: turn.q, investigation_id: turn.investigation },
+      const { data } = await api.post<RagAnswer>("/rag/query",
+        { question: turn.q, investigation_id: turn.investigation, compare_investigation_ids: turn.compare.length ? turn.compare : null },
         { timeout: 360_000 });
       setTurns((t) => t.map((x) => (x === turn ? { ...x, a: data } : x)));
     } catch (e) {
@@ -87,6 +90,19 @@ export default function AssistantPage() {
                 {invs?.map((i) => <option key={i.id} value={i.id}>#{i.id} {i.title}</option>)}
               </Select>
             </Field>
+            <Field label="Compare with (optional)" htmlFor="as-cmp">
+              <Select id="as-cmp" value="" className="w-56" disabled={compare.length >= 5}
+                onChange={(e) => { const v = Number(e.target.value); if (v) setCompare((c) => [...new Set([...c, v])].slice(0, 5)); }}>
+                <option value="">{compare.length >= 5 ? "Up to 5 cases" : "Add a case…"}</option>
+                {invs?.filter((i) => String(i.id) !== inv && !compare.includes(i.id)).map((i) => <option key={i.id} value={i.id}>#{i.id} {i.title}</option>)}
+              </Select>
+            </Field>
+            {compare.length > 0 && <div className="flex flex-wrap items-center gap-1 self-end pb-1">
+              {compare.map((id) => <span key={id} className="flex items-center gap-1 rounded-full border border-line px-2 py-0.5 text-[11px]">
+                #{id} {invs?.find((i) => i.id === id)?.title.slice(0, 24)}
+                <button type="button" aria-label={`Remove case ${id} from comparison`} onClick={() => setCompare((c) => c.filter((x) => x !== id))} className="text-muted hover:text-ink"><X className="size-3" /></button>
+              </span>)}
+            </div>}
             {status && <div className="ml-auto text-right text-[11px] text-muted">
               <p>Answers by: <b className="text-ink">{status.llm.label ?? status.llm.provider}</b>
                 {!status.llm.configured && <span className="text-medium"> ({status.llm.problem ?? "not configured"} — using the built-in rule engine)</span>}</p>
@@ -165,6 +181,21 @@ export default function AssistantPage() {
               ))}
             </CardBody>
           </Card>
+          {!!last?.case_refs?.length && <Card>
+            <CardHeader title="Compared cases" icon={<GitCompare />} description="Investigation profiles cited as [C#]" />
+            <CardBody className="space-y-2 text-xs">
+              {last.case_refs.map((c) => (
+                <div key={c.id} className="rounded-md border border-line p-2.5">
+                  <div className="flex items-start gap-2"><Badge tone="accent">{c.label}</Badge>
+                    <Link to={`/investigations/${c.id}`} className="flex-1 font-medium hover:text-accent hover:underline">{c.title}</Link>
+                    {c.id === lastTurn?.investigation && <Badge>selected</Badge>}</div>
+                  <p className="mt-1.5 text-muted">{c.n_events} events · {c.n_anomalies} anomalies{c.start ? ` · ${c.start.slice(0, 10)}` : ""}</p>
+                  <p className="mt-1 text-muted">{c.top_hypothesis
+                    ? <><Badge tone={c.top_hypothesis.is_benign ? "benign" : "malicious"}>{c.top_hypothesis.confidence.toFixed(2)}</Badge> {c.top_hypothesis.title}</>
+                    : "Not reconstructed yet"}</p>
+                </div>))}
+            </CardBody>
+          </Card>}
           <Card>
             <CardHeader title="Evidence references" description="Events [E#] and hypotheses [H#] given to the assistant" />
             <CardBody className="space-y-2 text-xs">

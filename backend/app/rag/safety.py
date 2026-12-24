@@ -45,4 +45,4 @@ def quote_block(tag: str, attrs: dict[str, str | int | float], body: str) -> str
     return f"<{tag} {a}>\n{safe}\n</{tag}>"
 
 
-CITATION = re.compile(r"\[(D|E|H)(-?\d+)\]")
+CITATION = re.compile(r"\[(C|D|E|H)(-?\d+)\]")

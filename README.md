@@ -56,7 +56,7 @@ Innovation hypotheses and their measured status are in [docs/research](docs/rese
 | Hypothesis explorer | Ranked malicious and benign hypotheses, score decomposition, stages, supporting / contradicting / missing evidence, graded stage transitions, ATT&CK techniques, reasoning trace, analyst assessment, side-by-side comparison |
 | Counterfactual lab | Exclude records or entities, evidence importance + minimal flip set, timestamp-reliability simulation, discriminating-observation ranking — all clearly marked as simulations and stored |
 | Incident timeline | Chronological view with severity, source, reliability, conflicts, hypothesis stages and related links |
-| RAG assistant | Evidence-aware answers with document [D#], event [E#] and hypothesis [H#] citations, citation validation, injection flagging; local open-source model via Ollama (free, no key), built-in rule engine, or Anthropic / OpenAI-compatible APIs |
+| RAG assistant | Evidence-aware answers with document [D#], event [E#] and hypothesis [H#] citations, cross-case comparison ("is case 1 similar to case 2?", "how does this differ from previous cases?") cited as [C#], citation validation, injection flagging; local open-source model via Ollama (free, no key), built-in rule engine, or Anthropic / OpenAI-compatible APIs |
 | Reports | 11-section PDF (executive summary … limitations) with SHA-256 integrity hash |
 | Administration | Users and roles, audit log, model versions, knowledge-base and system status |
 

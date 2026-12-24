@@ -115,6 +115,79 @@ def test_builtin_answer_depends_on_the_question(client):
     assert not exfil["grounding"]["invalid_citations_removed"] and not logins["grounding"]["invalid_citations_removed"]
 
 
+def test_comparison_question_detection_and_case_citations():
+    from app.services.case_compare import is_comparison, referenced_ids
+
+    assert referenced_ids("is this case 1 similar to case 2") == [1, 2]
+    assert referenced_ids("compare cases 3, 4 and #5") == [3, 4, 5]
+    assert referenced_ids("investigation 7 vs 8") == [7, 8]
+    assert referenced_ids("what happened in event 12?") == []
+    for q in ("is this case 1 similar to case 2", "case 4 and case 9?", "is case 3 like case 5?","what was the difference in complications from previous cases", "Compare this case with the others",
+              "Is this similar to earlier incidents?", "How does this investigation differ from investigation 3?",
+              "what do these cases have in common", "Have we seen this before?"):
+        assert is_comparison(q), q
+    for q in ("What happened in this investigation?", "Which hosts did the account log into?",
+              "How does Log4Shell work?", "What evidence contradicts the top hypothesis?",
+              "Explain all the events in this case", "What other evidence supports this case?",
+              "How does the evidence differ in this case?"):
+        assert not is_comparison(q), q
+    text, g = validate_citations("Unlike case #7, case C8 used RDP; the C2 channel [C9] is unknown.", {"C7", "C8"})
+    assert "case [C7]" in text and "case [C8]" in text and "C2 channel" in text and "[C9]" not in text
+    assert g["citations_used"] == ["C7", "C8"] and g["invalid_citations_removed"] == ["C9"]
+
+
+def test_assistant_compares_investigations(client):
+    from tests.conftest import hdr, register_and_login
+
+    h = hdr(register_and_login(client))
+    base = client.post("/api/v1/datasets/generate", headers=h, json={"scenario": "normal", "seed": 970}).json()
+    client.post("/api/v1/anomaly/train", headers=h, json={"dataset_ids": [base["dataset"]["id"]]})
+    invs = []
+    for scenario, seed in (("suspicious_auth", 971), ("multi_stage", 972)):
+        ds = client.post("/api/v1/datasets/generate", headers=h, json={"scenario": scenario, "seed": seed}).json()
+        client.post("/api/v1/anomaly/detect", headers=h, json={"dataset_id": ds["dataset"]["id"]})
+        top = client.get(f"/api/v1/anomaly/results?dataset_id={ds['dataset']['id']}&page_size=10", headers=h).json()["items"]
+        inv = client.post("/api/v1/investigations", headers=h,
+                          json={"title": f"Compare {scenario}", "event_ids": [e["id"] for e in top]}).json()
+        client.post(f"/api/v1/investigations/{inv['id']}/expand", headers=h, json={"apply": True})
+        client.post(f"/api/v1/investigations/{inv['id']}/reconstruct", headers=h)
+        invs.append(inv["id"])
+    first, second = invs
+
+    # explicit comparison list
+    r = client.post("/api/v1/rag/query", headers=h, json={
+        "question": "How is this case different?", "investigation_id": second,
+        "compare_investigation_ids": [first, second]}).json()
+    assert [c["id"] for c in r["case_refs"]] == [second, first]
+    assert "### Case comparison" in r["answer"] and f"[C{second}] vs [C{first}]" in r["answer"]
+    assert f"C{first}" in r["grounding"]["citations_used"] and not r["grounding"]["invalid_citations_removed"]
+    assert all("all_users" not in c for c in r["case_refs"]) and r["case_refs"][1]["top_hypothesis"]
+
+    # comparison question without a list: earlier investigations are picked automatically
+    r = client.post("/api/v1/rag/query", headers=h, json={
+        "question": "what was the difference from previous cases", "investigation_id": second}).json()
+    assert r["case_refs"][0]["id"] == second and first in [c["id"] for c in r["case_refs"][1:]]
+    assert "Case comparison" in r["answer"]
+
+    # no investigation selected: the most recent cases are compared with each other
+    r = client.post("/api/v1/rag/query", headers=h, json={"question": "compare the recent investigations"}).json()
+    assert len(r["case_refs"]) >= 2 and "Case comparison" in r["answer"]
+
+    # case numbers named in the question: 'is case A similar to case B', with or without a selection
+    for selected in (None, second):
+        r = client.post("/api/v1/rag/query", headers=h, json={
+            "question": f"is this case {first} similar to case {second}?", "investigation_id": selected}).json()
+        assert [c["id"] for c in r["case_refs"]] == ([first, second] if selected is None else [second, first])
+        assert "Case comparison" in r["answer"] and not r["grounding"]["invalid_citations_removed"]
+    r = client.post("/api/v1/rag/query", headers=h, json={
+        "question": f"compare case {first} with case 99999999"}).json()
+    assert any("#99999999" in w for w in r["warnings"]) and r["case_refs"][0]["id"] == first
+
+    # an ordinary question is not turned into a comparison
+    r = client.post("/api/v1/rag/query", headers=h, json={"question": "What happened?", "investigation_id": second}).json()
+    assert r["case_refs"] == [] and "Case comparison" not in r["answer"]
+
+
 def test_greeting_and_short_case_questions(client, analyst):
     _seed(client, analyst)
     hello = client.post("/api/v1/rag/query", headers=analyst, json={"question": "hello"}).json()

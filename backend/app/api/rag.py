@@ -28,10 +28,11 @@ def query(body: RagQuery, request: Request, user: User = Depends(require_viewer)
         if inv is None:
             raise HTTPException(404, "Investigation not found")
     res = rag_service.answer(db, body.question, investigation=inv, top_k=body.top_k, source_types=body.source_types,
-                             document_ids=body.document_ids)
+                             document_ids=body.document_ids, compare_ids=body.compare_investigation_ids)
     audit(db, "rag.query", user_id=user.id, request=request, resource_type="investigation",
           resource_id=body.investigation_id, details={"mode": res["mode"], "n_citations": len(res["citations"]),
-                                                      "question_chars": len(body.question)})
+                                                      "question_chars": len(body.question),
+                                                      "compared": [c["id"] for c in res["case_refs"]]})
     return res
 
 

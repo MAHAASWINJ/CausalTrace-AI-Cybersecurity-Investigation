@@ -228,6 +228,19 @@ export interface Citation {
   injection_flagged: boolean;
 }
 
+export interface CaseProfile {
+  id: number;
+  label: string;
+  title: string;
+  status: string;
+  n_events: number;
+  start: string | null;
+  end: string | null;
+  n_anomalies: number;
+  top_hypothesis: { title: string; confidence: number; is_benign: boolean } | null;
+  techniques: string[];
+}
+
 export interface RagAnswer {
   answer: string;
   mode: string;
@@ -235,6 +248,7 @@ export interface RagAnswer {
   citations: Citation[];
   evidence_refs: { id: string; event_id: number; event_type: string; timestamp: string | null; user: string | null; device: string | null; src_ip: string | null }[];
   hypothesis_refs: { id: string; hypothesis_id: number; title: string; confidence: number; is_benign: boolean }[];
+  case_refs?: CaseProfile[];
   grounding: { citations_used: string[]; invalid_citations_removed: string[]; grounding_ratio?: number; uncited_sentences?: number };
   warnings: string[];
 }

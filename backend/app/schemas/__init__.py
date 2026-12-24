@@ -188,6 +188,7 @@ class RagQuery(BaseModel):
     top_k: int = Field(default=6, ge=1, le=20)
     source_types: list[Literal["mitre", "nist", "cve", "policy", "documentation", "upload"]] | None = None
     document_ids: list[int] | None = Field(default=None, max_length=50)
+    compare_investigation_ids: list[int] | None = Field(default=None, max_length=5)
 
 
 class SearchRequest(BaseModel):

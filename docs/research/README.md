@@ -1,0 +1,168 @@
+# CausalTrace — research documentation
+
+This folder documents the research question, the mechanism implemented in `backend/app/engine/`, how it was
+evaluated, what was found, and what is not known. All numbers below are copied from files produced by
+`python -m scripts.run_evaluation` (see [`results/`](results/)); none were estimated or adjusted by hand.
+
+* [methodology.md](methodology.md) — data, seed discipline, baselines, metrics, methodological limitations
+* [prior-art-notes.md](prior-art-notes.md) — areas a prior-art search must cover; candidate combinations
+* [results/](results/) — `evaluation_v1_*` (first held-out run), `evaluation_v2_*` (after validation-set fixes)
+
+## 1. Research problem
+
+Security telemetry arrives from many sources (identity provider, endpoint agent, firewall, cloud audit) with
+different clocks, formats and failure modes. Alert-centric tools flag individual anomalies, but an analyst has to
+answer different questions: *which records belong to the same incident, what sequence of activity do they
+support, which alternative (including benign) explanations fit, how much should I trust each record, and which
+records does my conclusion depend on?* Records may be duplicated, time-skewed, incomplete or contradictory.
+
+**Research question.** Can incident reconstruction be made *evidence-aware* — combining correlation,
+competing-hypothesis scoring, per-record reliability and counterfactual sensitivity — so that it selects the
+incident's records more precisely than conventional correlation, ranks the right explanation first, stays robust
+to missing and contradictory telemetry, and exposes the reasoning (including uncertainty) to the analyst?
+
+## 2. Existing approaches (summary)
+
+| Family | Idea | Typical limitation addressed here |
+|---|---|---|
+| Independent anomaly detection | Score each event's unusualness | Many false positives; no notion of an incident or sequence |
+| Time-window correlation (SIEM rules) | Group events close in time | Pulls in unrelated concurrent activity; misses slow incidents |
+| Entity / provenance graphs | Link events sharing users, hosts, processes, files | Hub entities connect everything; every link treated alike |
+| Alert-correlation / attack-scenario models | Prerequisite–consequence or kill-chain matching | Usually a single best scenario, no explicit benign alternatives or reliability |
+| Analysis of Competing Hypotheses (intelligence analysis) | Weigh evidence for/against alternatives | Manual, qualitative |
+| XAI counterfactuals | Minimal changes that alter a model output | Rarely applied to investigative conclusions |
+
+See [prior-art-notes.md](prior-art-notes.md) for the (pending) systematic search.
+
+## 3. Proposed mechanism
+
+```mermaid
+flowchart LR
+  E[Normalized events + provenance] --> R[Evidence reliability engine]
+  E --> A[Anomaly detector]
+  R --> X[Reliability-weighted expansion]
+  A --> X
+  X --> G[Temporal evidence graph]
+  R --> G
+  G --> H[Causal hypothesis engine]
+  R --> H
+  H --> C[Counterfactual engine]
+  H --> Q[Evidence-aware RAG]
+  G --> Q
+  C --> Q
+```
+
+1. **Evidence reliability** (`reliability.py`): R(e) = weighted combination of source prior, timestamp quality,
+   completeness, entity-match confidence, cross-source consistency and corroboration. Four conflict rules
+   (outcome, attribute, ordering/clock-skew, identity) record the counterpart record. Duplicates keep R but have
+   zero independent weight.
+2. **Temporal evidence graph** (`graph.py`): events and entities as nodes; structural edges recorded in the data
+   and scored event–event links `corr = 0.40·entity + 0.25·time + 0.20·anomaly + 0.15·progression`, multiplied by
+   the lower reliability of the pair. Each link is graded **mechanistic** (shared session, process lineage),
+   **associational** (Mantel–Haenszel-adjusted risk ratio ≥ 2 over the history) or **temporal-only**; temporal
+   order alone is never reported as causation. Expansion from seed events follows high-confidence links and
+   ignores hub entities for candidate generation.
+3. **Causal hypothesis engine** (`hypotheses.py`): ten templates — six malicious, four benign / data-quality —
+   with ordered stages, stage predicates, reinterpreting and counter-evidence predicates, and ATT&CK mappings.
+   Instances are split into *entity threads*. Score:
+   `σ(β0 + prior + βcov·coverage + βsup·support + βtmp·temporal + βent·entity + βano·anomaly + βexp·explanatory
+   power − βcon·contradiction − βmis·missing)`. Distinctive elements: leave-day-out behavioural baselines,
+   stage-scoped counter-evidence, timestamp tolerance widened for records implicated in clock-skew conflicts,
+   strength-weighted explanatory power, abductive *subsumption* ranking, and a reliability-dropout bootstrap
+   interval (each record kept with probability R(e)).
+4. **Counterfactual engine** (`counterfactual.py`): exclusion of records/entities, leave-one-out and stage
+   ablation importance with a greedy minimal flip set, Monte-Carlo timestamp jitter, and ranking of currently
+   missing observations by how much they would separate two hypotheses. All outputs are labelled simulations.
+5. **Evidence-aware RAG** (`rag_service.py`): labelled context blocks (observations, predictions, correlations,
+   hypotheses, simulations, documents), untrusted-text quoting and injection flagging, citation validation, and
+   question-routed query expansion.
+
+## 4. Novelty hypotheses (to be tested, not claimed)
+
+* **H1** Reliability-weighted correlation selects incident evidence with higher precision than time-window or
+  entity-graph correlation at comparable recall.
+* **H2** Scoring competing malicious *and* benign explanations with contradiction and explanatory-power terms
+  ranks the true explanation higher than counting matched patterns.
+* **H3** Reliability-aware temporal reasoning keeps reconstructions stable when telemetry is incomplete or
+  contradictory.
+* **H4** Counterfactual importance identifies the records a conclusion actually depends on.
+* **H5** Grounding retrieval in the reconstructed hypothesis improves retrieval for context-dependent questions.
+
+## 5. Results (test seeds 101–110, 10 runs per scenario)
+
+Full tables: [v1](results/evaluation_v1_test_seeds_101-110.md) · [v2](results/evaluation_v2_test_seeds_101-110.md).
+
+**Evidence selection (malicious scenarios, mean over 40 runs, v2)**
+
+| Method | Event precision | Event recall | Event F1 | Pair precision | Pair recall | Benign events selected |
+|---|---|---|---|---|---|---|
+| Independent anomaly | 0.400 | 0.940 | 0.559 | — | — | 5.8 % |
+| Time window ±10 min | 0.632 | 0.599 | 0.578 | 0.701 | 0.400 | 2.1 % |
+| Entity graph (2 hops) | 0.600 | 1.000 | 0.709 | 0.693 | 0.926 | 4.9 % |
+| **CausalTrace** | **0.846** | 0.979 | **0.900** | **0.961** | 0.861 | **0.9 %** |
+
+On normal-only data CausalTrace selected 3.8 % of benign events vs 10.0 % (time window) and 13.4 % (entity graph).
+→ Supports H1 on this data.
+
+**Hypothesis ranking**
+
+| | v1 top-1 | v1 MRR | v2 top-1 | v2 MRR | v2 normal: top hypothesis benign |
+|---|---|---|---|---|---|
+| CausalTrace | 0.725 | 0.863 | **1.000** | **1.000** | 1.000 |
+| no reliability | 0.775 | 0.887 | 1.000 | 1.000 | 1.000 |
+| no contradictions | 0.875 | 0.938 | 1.000 | 1.000 | 0.900 |
+| no temporal | 0.725 | 0.863 | 1.000 | 1.000 | 1.000 |
+| stage-count baseline | 0.550 | 0.771 | 0.550 | 0.771 | 1.000 |
+
+v2 top-hypothesis evidence coverage 0.949, support precision 0.997, false-incident rate on normal data 0.000.
+→ Supports H2 against the naive baseline. **H3 is not demonstrated:** after the v2 fixes all ablations reach the
+same ceiling on these scenarios, so the contribution of individual components cannot be separated here. In v1 the
+contradiction term *hurt* ranking (the ablation without it scored higher); validation-set analysis traced this
+to nested hypotheses and to periodicity ignoring connection destinations (see §6).
+
+**Calibration (v2):** Brier 0.107, ECE 0.180 over 410 hypothesis instances. Confidences in the 0.3–0.7 range are
+*under-confident* (observed accuracy 0.69–1.00) and the lowest bins are over-confident. Confidence is a ranking
+score, not a calibrated probability.
+
+**Counterfactual faithfulness (v2):** removing the 5 most influential supporting records lowered the top
+hypothesis by 0.165 on average vs +0.004 for 5 unrelated records; influential removal had the larger effect in
+50/50 runs, and 100 % of records ranked influential in malicious scenarios were truly malicious. → Supports H4.
+
+**Retrieval (v2):** appending the hypothesis context to every query *reduced* MRR from 0.914 to 0.597 (it dilutes
+specific questions) while improving context-dependent questions (P@3 0.417 → 0.596). Reciprocal-rank fusion did
+not help (MRR 0.862). A question-routing rule reached P@3 0.399 / MRR 0.928, but it was designed after seeing
+these results and is **not** an independent validation. → H5 holds only for context-dependent questions.
+
+**Latency:** expansion + reconstruction (including bootstrap) mean 171 ms, p95 244 ms per investigation
+(single process; timings vary with machine load — an earlier identical run measured 229 / 370 ms).
+
+## 6. Changes between v1 and v2 (from the validation set, seeds 201–210)
+
+| Failure on validation seeds | Root cause | Change |
+|---|---|---|
+| Credential compromise ranked above the multi-stage intrusion it is part of | nested hypotheses scored independently | abductive subsumption: a same-polarity hypothesis using ≥ 80 % of another's evidence and explaining more anomalies ranks first; confidences unchanged |
+| Exfiltration at 02:xx reinterpreted as the nightly backup | periodicity keyed on host and event type only | periodicity for connections also keyed by destination |
+| First admin change with a change ticket flagged as escalation | change-management evidence ignored without history | ticket-referenced business-hours changes support the benign-admin explanation |
+| Run-to-run variation; rare very slow expansions | set iteration order (hash seed) and hub entities | deterministic ordering, time-indexed candidate search, hub capping |
+
+The v2 test run was executed once after these changes.
+
+## 7. Limitations
+
+* Synthetic, author-generated data with one incident per dataset; the templates encode the generator's attack
+  patterns (circularity). Results do not transfer to production telemetry without further validation.
+* Ceiling effects hide component contributions; harder scenarios (overlapping incidents, insider activity, noisy
+  admin behaviour, adversarial evasion of templates) are needed.
+* Scoring weights and template priors were set by reasoning and the development seed, not learned.
+* Calibration is poor in the middle range; a learned calibration layer would require labelled data.
+* Associational links rely on simple Mantel–Haenszel stratification with non-independent units.
+* LLM-generated answers were not evaluated (no API key used); only the deterministic generator and the citation
+  validator were exercised.
+* No public dataset was evaluated.
+
+## 8. Future work
+
+Evaluate on public datasets (e.g. LANL authentication logs, DARPA TC/OpTC); harder synthetic scenarios with
+overlapping incidents; learn weights and calibrate confidences on labelled investigations; analyst user study
+of explanation usefulness; LLM grounding evaluation with human/model graders; independent validation of the
+retrieval routing rule; systematic prior-art search.

@@ -1,0 +1,7 @@
+line-length = 120
+target-version = "py312"
+
+[lint]
+select = ["F", "E9", "B"]
+# B008: FastAPI's dependency-injection idiom (Depends/File/Query in parameter defaults)
+ignore = ["B008"]

@@ -12,10 +12,14 @@ export default defineConfig({
   reporter: [["list"], ["html", { open: "never" }]],
   use: {
     baseURL: BASE,
-    trace: "retain-on-failure",
-    screenshot: "only-on-failure",
+    // PW_TRACE=on records a step-by-step trace (screenshots + DOM + network) for every run
+    trace: process.env.PW_TRACE === "on" ? "on" : "retain-on-failure",
+    screenshot: process.env.PW_TRACE === "on" ? "on" : "only-on-failure",
+    video: process.env.PW_TRACE === "on" ? "on" : "off",
     viewport: { width: 1600, height: 1000 },
     colorScheme: "dark",
+    // PW_SLOWMO=<ms> slows every action down so a headed run can be watched live
+    launchOptions: { slowMo: Number(process.env.PW_SLOWMO ?? 0) },
   },
   projects: [{ name: "chromium", use: { ...devices["Desktop Chrome"], viewport: { width: 1600, height: 1000 } } }],
   // In CI the servers are started here; locally already-running servers are reused.

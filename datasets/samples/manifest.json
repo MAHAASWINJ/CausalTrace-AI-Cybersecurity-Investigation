@@ -352,11 +352,11 @@
       "n_malicious": 63
     }
   },
-  "demo": {
+  "combined": {
     "seed": 42,
     "records": 1406,
     "truth": {
-      "scenario": "demo",
+      "scenario": "combined",
       "seed": 42,
       "incidents": [
         {

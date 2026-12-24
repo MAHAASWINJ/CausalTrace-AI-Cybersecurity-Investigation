@@ -24,9 +24,14 @@ const SUGGESTIONS = [
 interface Turn { q: string; a?: RagAnswer; error?: string; investigation: number | null }
 
 function modeBadge(a: RagAnswer) {
-  if (a.mode.startsWith("llm:")) return <Badge tone="accent"><Sparkles className="size-3" />LLM · {a.mode.split(":").slice(1).join(":")}</Badge>;
+  if (a.mode.startsWith("llm:")) return <Badge tone="accent"><Sparkles className="size-3" />AI model · {a.mode.split(":").slice(1).join(":")}</Badge>;
   if (a.mode === "insufficient-evidence") return <Badge tone="medium">insufficient evidence</Badge>;
-  return <Badge tone="simulated">demo mode · deterministic</Badge>;
+  return <Badge tone="simulated">built-in rule engine · no AI model</Badge>;
+}
+
+interface RagStatus {
+  llm: { mode: string; provider: string; model: string | null; configured: boolean; problem?: string | null; label?: string };
+  documents: number; chunks: number; embedding: { model: string };
 }
 
 export default function AssistantPage() {
@@ -34,7 +39,8 @@ export default function AssistantPage() {
   const current = useCurrentInvestigation();
   const [inv, setInv] = useState<string>(params.get("investigation") ?? (current ? String(current) : ""));
   const { data: invs } = useApi<Investigation[]>("/investigations");
-  const { data: status } = useApi<{ llm: { mode: string; provider: string; model: string | null; configured: boolean }; documents: number; chunks: number; embedding: { model: string } }>("/rag/status");
+  const { data: status } = useApi<RagStatus>("/rag/status");
+  const localModel = status?.llm.provider === "ollama";
   const [q, setQ] = useState("");
   const [turns, setTurns] = useState<Turn[]>([]);
   const [busy, setBusy] = useState(false);
@@ -53,7 +59,9 @@ export default function AssistantPage() {
     setQ("");
     setBusy(true);
     try {
-      const { data } = await api.post<RagAnswer>("/rag/query", { question: turn.q, investigation_id: turn.investigation });
+      // a local CPU model can take a minute or two; allow up to 6 minutes
+      const { data } = await api.post<RagAnswer>("/rag/query", { question: turn.q, investigation_id: turn.investigation },
+        { timeout: 360_000 });
       setTurns((t) => t.map((x) => (x === turn ? { ...x, a: data } : x)));
     } catch (e) {
       setTurns((t) => t.map((x) => (x === turn ? { ...x, error: errorMessage(e, "The assistant could not answer") } : x)));
@@ -63,7 +71,8 @@ export default function AssistantPage() {
   }
 
   const submit = (e: FormEvent) => { e.preventDefault(); void ask(q); };
-  const last = [...turns].reverse().find((t) => t.a)?.a;
+  const lastTurn = [...turns].reverse().find((t) => t.a);
+  const last = lastTurn?.a;
 
   return (
     <div>
@@ -79,7 +88,8 @@ export default function AssistantPage() {
               </Select>
             </Field>
             {status && <div className="ml-auto text-right text-[11px] text-muted">
-              <p>Generator: <b className="text-ink">{status.llm.mode === "demo-deterministic" ? "demo (no external LLM)" : `${status.llm.provider} · ${status.llm.model}`}</b>{!status.llm.configured && <span className="text-medium"> (key missing — falls back to demo)</span>}</p>
+              <p>Answers by: <b className="text-ink">{status.llm.label ?? status.llm.provider}</b>
+                {!status.llm.configured && <span className="text-medium"> ({status.llm.problem ?? "not configured"} — using the built-in rule engine)</span>}</p>
               <p>{status.documents} documents · {status.chunks} chunks · {status.embedding.model}</p>
             </div>}
           </div>
@@ -103,7 +113,9 @@ export default function AssistantPage() {
                 <div className="flex gap-2">
                   <Bot className="mt-1 size-5 shrink-0 text-accent" />
                   <div className="min-w-0 flex-1 rounded-xl rounded-tl-sm border border-line bg-bg px-4 py-3">
-                    {!t.a && !t.error && <p className="animate-pulse text-sm text-muted">Retrieving evidence and composing an answer…</p>}
+                    {!t.a && !t.error && <p className="animate-pulse text-sm text-muted">
+                      {localModel ? `Retrieving evidence and generating with the local AI model (${status?.llm.model}) — this can take a minute or two on a CPU…`
+                        : "Retrieving evidence and composing an answer…"}</p>}
                     {t.error && <p className="text-sm text-critical">{t.error}</p>}
                     {t.a && (
                       <>
@@ -137,7 +149,10 @@ export default function AssistantPage() {
           <Card>
             <CardHeader title="Sources" icon={<FileText />} description="Knowledge passages cited as [D#]" />
             <CardBody className="space-y-2">
-              {!last?.citations.length ? <p className="text-xs text-muted">No documents retrieved yet.</p> : last.citations.map((c) => (
+              {!last ? <p className="text-xs text-muted">Ask a question to see the knowledge passages used.</p>
+                : !last.citations.length ? <p className="text-xs text-muted">No knowledge-base passage was relevant enough to the last question
+                  {lastTurn?.investigation ? " — it was answered from the investigation's evidence." : "."}</p>
+                : last.citations.map((c) => (
                 <div key={c.id} className={cn("rounded-md border p-2.5 text-xs", c.injection_flagged ? "border-critical/40 bg-critical/5" : "border-line")}>
                   <div className="flex items-start gap-2"><Badge tone="accent">{c.id}</Badge>
                     <span className="flex-1 font-medium">{c.title}{c.section ? <span className="text-faint"> — {c.section}</span> : null}</span>
@@ -153,7 +168,9 @@ export default function AssistantPage() {
           <Card>
             <CardHeader title="Evidence references" description="Events [E#] and hypotheses [H#] given to the assistant" />
             <CardBody className="space-y-2 text-xs">
-              {!last?.evidence_refs.length && !last?.hypothesis_refs.length ? <p className="text-muted">Select an investigation to ground answers in its evidence.</p> : (
+              {!last ? <p className="text-muted">{inv ? "Ask a question — the selected investigation's evidence will be listed here." : "Select an investigation above to ground answers in its evidence."}</p>
+                : !lastTurn?.investigation ? <p className="text-muted">The last question was asked without an investigation. Select one above to ground answers in its evidence.</p>
+                : !last.evidence_refs.length && !last.hypothesis_refs.length ? <p className="text-muted">This investigation has no events yet — add events from the Event Explorer or Anomaly Detection page.</p> : (
                 <>
                   {last.hypothesis_refs.map((h) => <p key={h.id}><Badge tone={h.is_benign ? "benign" : "malicious"}>{h.id}</Badge> {h.title} · {h.confidence.toFixed(2)}</p>)}
                   <div className="flex flex-wrap gap-1 pt-1">{last.evidence_refs.map((r) => (

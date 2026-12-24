@@ -15,7 +15,7 @@ interface System {
   uptime_seconds: number; python: string; database: { dialect: string; ok: boolean }; cache: { backend: string; ok: boolean };
   counts: Record<string, number>; models: ModelVersion[];
   knowledge_base: { documents: number; chunks: number; embedding_model: string; flagged_chunks: number };
-  llm: { provider: string; model: string | null; configured: boolean; mode: string };
+  llm: { provider: string; model: string | null; configured: boolean; mode: string; problem?: string | null };
 }
 interface AuditItem { id: number; user_email: string | null; action: string; resource_type: string | null; resource_id: string | null; status: string; details: Record<string, unknown>; ip_address: string | null; created_at: string }
 
@@ -42,7 +42,7 @@ export default function AdminPage() {
           <Card><CardBody><Stat label="Database" value={<span className="flex items-center gap-2"><span className={`size-2 rounded-full ${sys.database.ok ? "bg-low" : "bg-critical"}`} />{sys.database.dialect}</span>} hint={`${fmtNum(sys.counts.events)} events · ${fmtNum(sys.counts.datasets)} datasets`} /></CardBody></Card>
           <Card><CardBody><Stat label="Cache / rate limiting" value={<span className="flex items-center gap-2"><span className={`size-2 rounded-full ${sys.cache.ok ? "bg-low" : "bg-critical"}`} />{sys.cache.backend}</span>} hint={`uptime ${Math.floor(sys.uptime_seconds / 3600)}h ${Math.floor((sys.uptime_seconds % 3600) / 60)}m · Python ${sys.python}`} /></CardBody></Card>
           <Card><CardBody><Stat label="Knowledge base" value={`${sys.knowledge_base.documents} docs`} hint={`${fmtNum(sys.knowledge_base.chunks)} chunks · ${sys.knowledge_base.flagged_chunks} flagged · ${sys.knowledge_base.embedding_model}`} /></CardBody></Card>
-          <Card><CardBody><Stat label="LLM provider" value={sys.llm.provider} hint={sys.llm.mode === "demo-deterministic" ? "local demo mode (no external calls)" : `${sys.llm.model}${sys.llm.configured ? "" : " — API key missing"}`} /></CardBody></Card>
+          <Card><CardBody><Stat label="Answer generator" value={sys.llm.provider === "builtin" ? "built-in rules" : sys.llm.provider} hint={sys.llm.provider === "builtin" ? "rule-based, no AI model" : `${sys.llm.model}${sys.llm.configured ? "" : ` — ${sys.llm.problem ?? "not configured"}`}`} /></CardBody></Card>
         </div>
       )}
       <Tabs defaultValue="users" className="mt-6">

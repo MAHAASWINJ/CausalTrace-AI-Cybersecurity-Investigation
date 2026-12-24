@@ -16,7 +16,7 @@ FIELDS = ["event_id", "timestamp", "event_type", "source", "source_host", "user"
           "process", "parent_process", "file_path", "resource", "action", "outcome", "session_id", "bytes_out", "message",
           "gt_malicious", "gt_incident", "gt_stage"]
 
-SEEDS = {"normal": 1000, "suspicious_auth": 11, "multi_stage": 12, "incomplete": 13, "contradictory": 14, "demo": 42}
+SEEDS = {"normal": 1000, "suspicious_auth": 11, "multi_stage": 12, "incomplete": 13, "contradictory": 14, "combined": 42}
 
 
 def main() -> None:

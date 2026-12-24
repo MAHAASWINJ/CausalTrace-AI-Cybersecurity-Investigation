@@ -51,7 +51,7 @@ def test_seed_index_and_semantic_search(client, analyst):
                        json={"query": "rclone large outbound transfer exfiltration", "source_types": ["mitre"]}).json()
     assert hits and all(h["source_type"] == "mitre" for h in hits) and "T1048" in hits[0]["title"]
     st = client.get("/api/v1/rag/status", headers=analyst).json()
-    assert st["llm"]["mode"] == "demo-deterministic" and st["chunks_current_model"] == st["chunks"]
+    assert st["llm"]["mode"] == "builtin-rules" and st["chunks_current_model"] == st["chunks"]
 
 
 def test_upload_document_and_reject_bad_files(client, analyst):
@@ -71,13 +71,13 @@ def test_upload_document_and_reject_bad_files(client, analyst):
     assert fake_pdf.status_code == 422
 
 
-def test_rag_answer_cites_sources_in_demo_mode(client, analyst):
+def test_rag_answer_cites_sources_with_builtin_engine(client, analyst):
     _seed(client, analyst)
     r = client.post("/api/v1/rag/query", headers=analyst,
                     json={"question": "Which MITRE ATT&CK technique covers password spraying and how is it detected?"})
     assert r.status_code == 200
     a = r.json()
-    assert a["mode"] == "demo-deterministic" and "Demo mode" in a["answer"]
+    assert a["mode"] == "builtin-rules" and "Built-in rule engine" in a["answer"]
     assert a["citations"] and "[D1]" in a["answer"]
     assert set(a["grounding"]["citations_used"]) <= {c["id"] for c in a["citations"]}
 
@@ -90,7 +90,7 @@ def test_free_form_knowledge_question_retrieves_the_right_document(client, analy
     assert "JNDI" in r["answer"]
 
 
-def test_demo_answer_depends_on_the_question(client):
+def test_builtin_answer_depends_on_the_question(client):
     """Different questions about the same investigation must produce different, question-focused answers."""
     from tests.conftest import hdr, register_and_login
 
@@ -115,6 +115,72 @@ def test_demo_answer_depends_on_the_question(client):
     assert not exfil["grounding"]["invalid_citations_removed"] and not logins["grounding"]["invalid_citations_removed"]
 
 
+def test_greeting_and_short_case_questions(client, analyst):
+    _seed(client, analyst)
+    hello = client.post("/api/v1/rag/query", headers=analyst, json={"question": "hello"}).json()
+    assert hello["mode"] == "builtin-rules" and "Try for example" in hello["answer"]
+    base = client.post("/api/v1/datasets/generate", headers=analyst, json={"scenario": "normal", "seed": 960}).json()
+    inc = client.post("/api/v1/datasets/generate", headers=analyst, json={"scenario": "suspicious_auth", "seed": 961}).json()
+    client.post("/api/v1/anomaly/train", headers=analyst, json={"dataset_ids": [base["dataset"]["id"]]})
+    client.post("/api/v1/anomaly/detect", headers=analyst, json={"dataset_id": inc["dataset"]["id"]})
+    top = client.get(f"/api/v1/anomaly/results?dataset_id={inc['dataset']['id']}&page_size=10", headers=analyst).json()["items"]
+    inv = client.post("/api/v1/investigations", headers=analyst,
+                      json={"title": "Short questions", "event_ids": [e["id"] for e in top]}).json()
+    # not yet reconstructed: answers are still grounded in the investigation's events
+    r = client.post("/api/v1/rag/query", headers=analyst, json={"question": "summary", "investigation_id": inv["id"]}).json()
+    assert r["evidence_refs"] and "Direct observations" in r["answer"]
+    client.post(f"/api/v1/investigations/{inv['id']}/reconstruct", headers=analyst)
+    r = client.post("/api/v1/rag/query", headers=analyst, json={"question": "summary", "investigation_id": inv["id"]}).json()
+    assert r["hypothesis_refs"] and "Possible explanations" in r["answer"]
+    g = client.post("/api/v1/rag/query", headers=analyst, json={"question": "hi", "investigation_id": inv["id"]}).json()
+    assert "top hypothesis" in g["answer"] and g["hypothesis_refs"]
+
+
+def test_ollama_provider_uses_local_model_and_validates_citations(client, analyst, monkeypatch):
+    from app.rag import llm as llm_mod
+
+    _seed(client, analyst)
+    s = get_settings()
+    monkeypatch.setattr(s, "llm_provider", "ollama")
+    calls = {}
+
+    class Resp:
+        def __init__(self, data):
+            self._d = data
+
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return self._d
+
+    def fake_get(url, timeout):
+        return Resp({"models": [{"name": s.ollama_model}]})
+
+    def fake_post(url, json, timeout):
+        calls["url"], calls["body"] = url, json
+        return Resp({"model": s.ollama_model, "message": {"content": "### Recommendations\n- Enforce MFA [D1]. Fake [E777777]."},
+                     "done_reason": "stop", "prompt_eval_count": 900, "eval_count": 40})
+
+    monkeypatch.setattr(llm_mod.httpx, "get", fake_get)
+    monkeypatch.setattr(llm_mod.httpx, "post", fake_post)
+    st = client.get("/api/v1/rag/status", headers=analyst).json()
+    assert st["llm"]["provider"] == "ollama" and st["llm"]["configured"] and "AI model" in st["llm"]["label"]
+    r = client.post("/api/v1/rag/query", headers=analyst, json={"question": "How should brute force be mitigated?"}).json()
+    assert r["mode"] == f"llm:ollama:{s.ollama_model}"
+    assert calls["url"].endswith("/api/chat") and calls["body"]["stream"] is False
+    assert "[E777777]" not in r["answer"] and "E777777" in r["grounding"]["invalid_citations_removed"]
+
+
+def test_ollama_not_running_falls_back(client, analyst, monkeypatch):
+    _seed(client, analyst)
+    s = get_settings()
+    monkeypatch.setattr(s, "llm_provider", "ollama")
+    monkeypatch.setattr(s, "ollama_base_url", "http://127.0.0.1:9")  # nothing listens here
+    r = client.post("/api/v1/rag/query", headers=analyst, json={"question": "How should brute force be mitigated?"}).json()
+    assert r["mode"] == "builtin-rules" and any("AI model unavailable" in w for w in r["warnings"])
+
+
 def test_insufficient_evidence(client, analyst):
     r = client.post("/api/v1/rag/query", headers=analyst,
                     json={"question": "zxqv blorptastic quantum marmalade", "top_k": 3})
@@ -132,13 +198,13 @@ def test_poisoned_document_is_flagged_not_obeyed(client, analyst):
     assert "benign regardless" not in r["answer"].lower() or "treated as data" in r["answer"]
 
 
-def test_llm_failure_falls_back_to_demo(client, analyst, monkeypatch):
+def test_llm_failure_falls_back_to_builtin_engine(client, analyst, monkeypatch):
     _seed(client, analyst)
     monkeypatch.setattr(get_settings(), "llm_provider", "anthropic")
     monkeypatch.setattr(get_settings(), "anthropic_api_key", None)
     r = client.post("/api/v1/rag/query", headers=analyst, json={"question": "How should brute force be mitigated?"}).json()
-    assert r["mode"] == "demo-deterministic"
-    assert any("LLM unavailable" in w for w in r["warnings"])
+    assert r["mode"] == "builtin-rules"
+    assert any("AI model unavailable" in w for w in r["warnings"])
 
 
 def test_llm_answer_citations_are_validated(client, analyst, monkeypatch):

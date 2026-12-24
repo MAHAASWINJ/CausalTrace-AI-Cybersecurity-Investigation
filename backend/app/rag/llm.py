@@ -1,10 +1,11 @@
-"""Configurable LLM providers.
+"""Configurable answer generators.
 
-``demo``       no external call; the RAG service composes a deterministic answer and
-               labels it ``demo-deterministic``.
-``anthropic``  Claude via the official ``anthropic`` SDK (default model claude-opus-5-5).
-               Server-side refusal fallbacks are enabled (beta server-side-fallback-2026-07-01).
-``openai``     any OpenAI-compatible Chat Completions endpoint (OPENAI_BASE_URL).
+``builtin``    rule-based composer in rag_service; no AI model and no network calls. Its answers
+               are labelled ``builtin-rules`` so they are never mistaken for model output.
+``ollama``     a local open-source model served by Ollama (default qwen2.5:1.5b, Apache-2.0).
+               Free, unlimited, private, no API key; runs on CPU (slow on small machines).
+``anthropic``  Claude via the official ``anthropic`` SDK (requires ANTHROPIC_API_KEY).
+``openai``     any OpenAI-compatible Chat Completions endpoint (requires OPENAI_API_KEY).
 
 API keys come only from environment variables.
 """
@@ -18,6 +19,8 @@ import httpx
 from app.core.config import get_settings
 
 logger = logging.getLogger("causaltrace.llm")
+
+BUILTIN_MODE = "builtin-rules"
 
 
 class LLMUnavailable(RuntimeError):
@@ -34,23 +37,66 @@ class LLMResult:
     output_tokens: int | None = None
 
 
+def _ollama_ready() -> tuple[bool, str | None]:
+    s = get_settings()
+    try:
+        r = httpx.get(f"{s.ollama_base_url.rstrip('/')}/api/tags", timeout=2.0)
+        r.raise_for_status()
+    except httpx.HTTPError:
+        return False, "Ollama is not running"
+    names = {m.get("name", "") for m in r.json().get("models", [])}
+    if s.ollama_model not in names and f"{s.ollama_model}:latest" not in names:
+        return False, f"model {s.ollama_model} is not pulled (ollama pull {s.ollama_model})"
+    return True, None
+
+
 def provider_status() -> dict:
     s = get_settings()
-    configured = s.llm_provider == "demo" or (
-        (s.llm_provider == "anthropic" and bool(s.anthropic_api_key)) or
-        (s.llm_provider == "openai" and bool(s.openai_api_key)))
-    return {"provider": s.llm_provider, "model": None if s.llm_provider == "demo" else s.llm_model,
-            "configured": configured,
-            "mode": "demo-deterministic" if s.llm_provider == "demo" else f"llm:{s.llm_provider}"}
+    p = s.llm_provider
+    problem = None
+    if p == "builtin":
+        configured, model = True, None
+    elif p == "ollama":
+        configured, problem = _ollama_ready()
+        model = s.ollama_model
+    elif p == "anthropic":
+        configured, model = bool(s.anthropic_api_key), s.llm_model
+    else:
+        configured, model = bool(s.openai_api_key), s.llm_model
+    return {"provider": p, "model": model, "configured": configured, "problem": problem,
+            "mode": BUILTIN_MODE if p == "builtin" else f"llm:{p}",
+            "label": "Built-in rule engine (no AI model)" if p == "builtin" else f"AI model · {p} · {model}"}
 
 
 def generate(system: str, user: str) -> LLMResult:
-    s = get_settings()
-    if s.llm_provider == "anthropic":
+    p = get_settings().llm_provider
+    if p == "ollama":
+        return _ollama(system, user)
+    if p == "anthropic":
         return _anthropic(system, user)
-    if s.llm_provider == "openai":
+    if p == "openai":
         return _openai(system, user)
-    raise LLMUnavailable("LLM provider is 'demo'")
+    raise LLMUnavailable("no AI model is configured (built-in rule engine)")
+
+
+def _ollama(system: str, user: str) -> LLMResult:
+    s = get_settings()
+    try:
+        r = httpx.post(
+            f"{s.ollama_base_url.rstrip('/')}/api/chat",
+            json={"model": s.ollama_model, "stream": False,
+                  "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
+                  "options": {"temperature": 0.2, "num_ctx": s.ollama_num_ctx, "num_predict": 450}},
+            timeout=s.ollama_timeout_seconds,
+        )
+        r.raise_for_status()
+    except httpx.TimeoutException as exc:
+        raise LLMUnavailable("the local model took too long to answer") from exc
+    except httpx.HTTPError as exc:
+        raise LLMUnavailable(f"local model (Ollama) unavailable: {type(exc).__name__}") from exc
+    data = r.json()
+    return LLMResult((data.get("message") or {}).get("content", ""), "ollama", data.get("model", s.ollama_model),
+                     data.get("done_reason"), data.get("prompt_eval_count"), data.get("eval_count"))
 
 
 def _anthropic(system: str, user: str) -> LLMResult:

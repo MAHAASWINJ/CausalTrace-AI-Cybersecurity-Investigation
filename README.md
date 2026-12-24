@@ -37,7 +37,7 @@ an evidence level) and *hypotheses* (competing explanations) separate at every s
 4. expand from suspicious seeds through reliability-weighted correlations into a temporal evidence graph;
 5. score ten competing hypothesis templates with a transparent model and a reliability-dropout uncertainty interval;
 6. run counterfactual experiments (exclusions, importance, timestamp jitter, discriminating observations);
-7. answer questions with evidence-aware retrieval, validated citations and an offline demo mode;
+7. answer questions with evidence-aware retrieval and validated citations, using a free local AI model (Ollama) or a built-in rule engine that needs no model;
 8. produce a PDF report with uncertainty and limitations.
 
 Innovation hypotheses and their measured status are in [docs/research](docs/research/README.md).
@@ -56,7 +56,7 @@ Innovation hypotheses and their measured status are in [docs/research](docs/rese
 | Hypothesis explorer | Ranked malicious and benign hypotheses, score decomposition, stages, supporting / contradicting / missing evidence, graded stage transitions, ATT&CK techniques, reasoning trace, analyst assessment, side-by-side comparison |
 | Counterfactual lab | Exclude records or entities, evidence importance + minimal flip set, timestamp-reliability simulation, discriminating-observation ranking — all clearly marked as simulations and stored |
 | Incident timeline | Chronological view with severity, source, reliability, conflicts, hypothesis stages and related links |
-| RAG assistant | Evidence-aware answers with document [D#], event [E#] and hypothesis [H#] citations, citation validation, injection flagging, demo mode / Anthropic / OpenAI-compatible providers |
+| RAG assistant | Evidence-aware answers with document [D#], event [E#] and hypothesis [H#] citations, citation validation, injection flagging; local open-source model via Ollama (free, no key), built-in rule engine, or Anthropic / OpenAI-compatible APIs |
 | Reports | 11-section PDF (executive summary … limitations) with SHA-256 integrity hash |
 | Administration | Users and roles, audit log, model versions, knowledge-base and system status |
 
@@ -266,14 +266,14 @@ flowchart LR
   I[(Investigation:<br/>events · anomalies · correlations · hypotheses · simulations)] --> CTX
   RET --> CTX[Labelled, quoted context blocks]
   CTX --> GEN{Provider}
-  GEN -- demo --> DET[Deterministic composer]
-  GEN -- anthropic / openai --> LLM[LLM with data-not-instructions system prompt]
+  GEN -- builtin --> DET[Built-in rule engine]
+  GEN -- ollama / anthropic / openai --> LLM[AI model with data-not-instructions system prompt]
   DET & LLM --> VAL[Citation validation<br/>unknown ids removed · grounding ratio]
   VAL --> A[Answer: observations · predictions · correlations · hypotheses · recommendations]
 ```
 
 With no relevant passage and no investigation evidence the assistant returns **"Insufficient evidence"** without
-calling a model. Demo-mode answers are labelled as deterministic summaries.
+calling a model. Answers from the built-in rule engine are labelled as such, never as AI-generated.
 
 ## API
 
@@ -303,7 +303,7 @@ are under `/api/v1`; every route except register/login/health requires a bearer 
 cp .env.example .env
 # set SECRET_KEY (≥ 32 chars) and POSTGRES_PASSWORD in .env
 docker compose up -d --build
-docker compose exec backend python -m scripts.seed --all     # optional demo data (+ admin if ADMIN_* set)
+docker compose exec backend python -m scripts.seed --all     # optional sample data (+ admin if ADMIN_* set)
 ```
 
 Open <http://localhost:8080> (API docs at <http://localhost:8080/docs>). The backend container runs
@@ -318,7 +318,7 @@ Requirements: Python 3.12, Node 20+.
 cd backend
 python -m venv .venv && .venv/Scripts/activate        # Windows  (Linux/macOS: source .venv/bin/activate)
 pip install -r requirements-dev.txt
-python -m scripts.seed --all                           # roles, admin (from .env), knowledge base, demo data
+python -m scripts.seed --all                           # roles, admin (from .env), knowledge base, sample data
 uvicorn app.main:app --reload --port 8000
 
 # frontend (second terminal)
@@ -340,7 +340,8 @@ All settings are environment variables (see [.env.example](.env.example)); secre
 | `DATABASE_URL` | SQLite file | `postgresql+psycopg://…` for PostgreSQL/pgvector |
 | `REDIS_URL` | empty (in-process store) | rate limiting and token revocation |
 | `DEFAULT_REGISTRATION_ROLE` | `analyst` | use `viewer` for shared deployments |
-| `LLM_PROVIDER` | `demo` | `demo` · `anthropic` · `openai` |
+| `LLM_PROVIDER` | `builtin` | `builtin` (rules, no model) · `ollama` (local model, free) · `anthropic` · `openai` |
+| `OLLAMA_BASE_URL` / `OLLAMA_MODEL` | `http://127.0.0.1:11434` / `qwen2.5:1.5b` | local Ollama server and model |
 | `LLM_MODEL` / `LLM_EFFORT` | `claude-opus-5-5` / `medium` | model and effort for the Anthropic provider |
 | `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` / `OPENAI_BASE_URL` | empty | provider credentials |
 | `EMBEDDING_BACKEND` | `hashing` | `sentence-transformers` for semantic embeddings (re-index after switching) |
@@ -348,7 +349,24 @@ All settings are environment variables (see [.env.example](.env.example)); secre
 | `CORS_ORIGINS` | localhost dev origins | allowed browser origins |
 
 With `LLM_PROVIDER=anthropic`, requests use the official SDK with server-side refusal fallbacks enabled
-(`fallbacks: "default"`); if the key is missing or a call fails, the assistant falls back to demo mode and says so.
+(`fallbacks: "default"`); if the model is unavailable, the assistant answers with the built-in rule engine and says so.
+
+### Free local AI model (Ollama)
+
+The assistant can use an open-source model running on your own machine: free, unlimited, private, no API key.
+
+```bash
+# 1. install Ollama (https://ollama.com/download) or unzip the portable build, then:
+ollama serve                      # keep running (Windows: set OLLAMA_MODELS to a drive with space)
+ollama pull qwen2.5:1.5b          # ~1 GB, Apache-2.0; qwen2.5:3b is more accurate but ~2x slower
+# 2. in .env
+LLM_PROVIDER=ollama
+OLLAMA_MODEL=qwen2.5:1.5b
+# 3. restart the backend; the assistant shows "AI model · ollama · qwen2.5:1.5b"
+```
+
+On a laptop CPU expect roughly one minute per grounded answer. If Ollama is not running, answers fall back to
+the built-in rule engine with a visible notice.
 
 ## Security
 
@@ -403,8 +421,8 @@ lowered confidence by 0.165 vs +0.004 for unrelated records (50/50 runs). Confid
 * Confidence values are ranking scores, not calibrated probabilities.
 * Associational evidence uses simple stratification; it is an observational association, never proof of causation.
 * The default hashing embedder is lexical (retrieval relies mainly on BM25); semantic retrieval needs `sentence-transformers`.
-* In demo mode answers are composed by rules: they are focused on the question (concepts such as exfiltration, logons, privileges, lateral movement, execution, named users/hosts/IPs) but do not understand arbitrary phrasing; configure an LLM provider for free-form reasoning.
-* LLM answer quality was not evaluated (no API key was used during development); the demo composer is rule-based.
+* With the built-in rule engine (no AI model) answers are composed by rules: they are focused on the question (concepts such as exfiltration, logons, privileges, lateral movement, execution, named users/hosts/IPs) but do not understand arbitrary phrasing; use the local Ollama model or another provider for free-form answers.
+* AI-generated answer quality was not formally evaluated. The default local model (Qwen2.5 1.5B) is small: on a laptop CPU an answer takes about a minute and it can make factual mistakes; citations are validated but the wording is not.
 * The Docker Compose stack was validated with `docker compose config` but could not be built or run on the
   development machine (Docker Engine unavailable); the PostgreSQL/pgvector path is exercised in CI.
 * Single-node deployment; background jobs use FastAPI background tasks rather than a distributed queue.

@@ -57,8 +57,15 @@ class Settings(BaseSettings):
     model_dir: Path = PROJECT_ROOT / "ml-models"
     knowledge_dir: Path = PROJECT_ROOT / "knowledge-base"
 
-    # LLM: "demo" never calls an external service.
-    llm_provider: Literal["demo", "anthropic", "openai"] = "demo"
+    # Answer generator:
+    #   builtin  rule-based composer, no AI model, no network calls
+    #   ollama   local open-source model served by Ollama (free, unlimited, no API key)
+    #   anthropic / openai  hosted APIs (require keys)
+    llm_provider: Literal["builtin", "ollama", "anthropic", "openai"] = "builtin"
+    ollama_base_url: str = "http://127.0.0.1:11434"
+    ollama_model: str = "qwen2.5:1.5b"
+    ollama_num_ctx: int = 6144
+    ollama_timeout_seconds: float = 300.0
     llm_model: str = "claude-opus-5-5"
     llm_effort: Literal["low", "medium", "high", "xhigh", "max"] = "medium"
     llm_max_tokens: int = 16000
@@ -78,6 +85,12 @@ class Settings(BaseSettings):
     # Seed administrator (only used by scripts/seed; never defaulted)
     admin_email: str | None = None
     admin_password: str | None = Field(default=None, repr=False)
+
+    @field_validator("llm_provider", mode="before")
+    @classmethod
+    def _provider_alias(cls, v: str) -> str:
+        # backward compatibility: earlier versions called the built-in rule engine "demo"
+        return "builtin" if str(v).strip().lower() in ("demo", "") else str(v).strip().lower()
 
     @field_validator("data_dir", "model_dir", "knowledge_dir", mode="before")
     @classmethod

@@ -246,6 +246,11 @@ def investigation_context(db: Session, inv: Investigation, question: str) -> dic
                             .where(InvestigationEvent.investigation_id == inv.id,
                                    (SecurityEvent.user_name.in_(named)) | (SecurityEvent.device.in_(named))).limit(15)):
             wanted[e.id] = max(wanted.get(e.id, 0), 4.0)
+    if not hyps:  # not reconstructed yet: still ground answers in the investigation's own events
+        for e in db.scalars(select(SecurityEvent.id).join(InvestigationEvent, InvestigationEvent.event_id == SecurityEvent.id)
+                            .where(InvestigationEvent.investigation_id == inv.id)
+                            .order_by(SecurityEvent.timestamp).limit(25)):
+            wanted.setdefault(e, 0.5)
     links = list(db.scalars(select(EvidenceRelationship).where(
         EvidenceRelationship.investigation_id == inv.id, EvidenceRelationship.relation_type == "correlated_with",
         EvidenceRelationship.causal_level.in_(["mechanistic", "associational"]))
@@ -388,14 +393,42 @@ def _concept_answer(concept: str, ctx: dict[str, Any], by_id: dict[int, Security
     return lines
 
 
-def compose_demo_answer(question: str, hits: list[Hit], ctx: dict[str, Any] | None) -> str:
+GENERAL_KNOWLEDGE = re.compile(r"^\s*(what\s+(is|are)|how\s+(does|do|can|to)|explain|define|describe|tell me about)\b|"
+                               r"\bCVE-\d{4}-\d+|\bT\d{4}(\.\d{3})?\b|\blog4shell\b|\bzerologon\b", re.I)
+GREETING = re.compile(r"^\s*(hi|hello|hey|hiya|thanks|thank you|good (morning|afternoon|evening)|help)\b[\s!.?]*$", re.I)
+
+
+def is_general_knowledge(question: str) -> bool:
+    """A question about security knowledge rather than the selected case (e.g. 'How does Log4Shell work?')."""
+    return bool(GENERAL_KNOWLEDGE.search(question)) and not CASE_REFERENCE.search(question) \
+        and not question_concepts(question) and not IP_RX.search(question)
+
+
+def greeting_answer(ctx: dict[str, Any] | None) -> str:
+    lines = ["Hello — I answer questions from the knowledge base and, when an investigation is selected, from its "
+             "recorded evidence, model scores, correlations and hypotheses. Try for example:", "",
+             "- *What happened in this investigation?*", "- *Did the attacker copy data out of the network?*",
+             "- *Which hosts did the account log into?*", "- *What evidence contradicts the top hypothesis?*",
+             "- *Which MITRE ATT&CK techniques are relevant?*", "- *How does Log4Shell work and how do I detect it?*"]
+    if ctx and ctx["hypotheses"]:
+        h = ctx["hypotheses"][0]
+        lines += ["", f"The selected investigation's top hypothesis is [H{h.rank}] **{h.title}** "
+                      f"(confidence {h.confidence:.2f}, unconfirmed)."]
+    elif not ctx:
+        lines += ["", "No investigation is selected — choose one above to ground answers in its evidence."]
+    return "\n".join(lines)
+
+
+def compose_builtin_answer(question: str, hits: list[Hit], ctx: dict[str, Any] | None) -> str:
     intents = _intent(question)
     concepts = question_concepts(question)
     q_tokens = set(keyword_tokens(question))
-    about_case = bool(ctx) and bool(concepts or intents or CASE_REFERENCE.search(question) or IP_RX.search(question)
-                                    or EVENT_RX.search(question) or needs_context_expansion(question))
-    out: list[str] = ["> **Demo mode — deterministic summary.** Composed from retrieved records by fixed rules; "
-                      "no language model was used.", ""]
+    # with an investigation selected, questions are about the case unless clearly general knowledge
+    about_case = bool(ctx) and not (hits and is_general_knowledge(question))
+    out: list[str] = ["> **Built-in rule engine.** Composed from the retrieved records by fixed rules; "
+                      "no AI model was used.", ""]
+    if GREETING.match(question):
+        return out[0] + "\n\n" + greeting_answer(ctx)
     by_id = {e.id: e for e in (ctx["events"] if ctx else [])}
 
     if hits and not about_case:  # general knowledge question: lead with the knowledge base
@@ -519,22 +552,44 @@ Rules:
 - Defensive guidance only."""
 
 
-def build_prompt(question: str, hits: list[Hit], ctx: dict[str, Any] | None) -> str:
+def build_prompt(question: str, hits: list[Hit], ctx: dict[str, Any] | None, compact: bool = False) -> str:
+    """Prompt with labelled, quoted context blocks. ``compact`` trims the material for small local
+    models (fewer documents/events, shorter texts) so CPU inference stays within a reasonable time."""
     parts = []
-    for i, h in enumerate(hits, start=1):
+    doc_hits = hits[:2] if compact else hits
+    for i, h in enumerate(doc_hits, start=1):
         parts.append(quote_block("untrusted_document", {"id": f"D{i}", "title": h.title, "source": h.source_type,
-                                                        "flagged": "yes" if h.injection_reasons else "no"}, h.content))
+                                                        "flagged": "yes" if h.injection_reasons else "no"},
+                                 h.content[:600] if compact else h.content))
     if ctx:
-        for e in ctx["events"]:
+        q_tokens = set(keyword_tokens(question))
+        concept_types = {t for c in question_concepts(question) for t in CONCEPTS[c][1]}
+        events = sorted(ctx["events"], key=lambda e: -_event_relevance(e, q_tokens, concept_types))[:10] \
+            if compact else ctx["events"]
+        for e in sorted(events, key=lambda e: (e.timestamp is None, e.timestamp)):
             a = ctx["anomalies"].get(e.id)
             line = _event_line(e, a, ctx["reliability"].get(e.id))
-            if a:
+            if a and not compact:
                 line += f"\nanomaly_score={a.score:.2f} risk={a.risk_level} explanation={a.explanation}"
-            parts.append(quote_block("event", {"id": f"E{e.id}"}, line + (f"\nmessage: {e.message[:300]}" if e.message else "")))
-        for link in ctx["links"]:
+            elif a:
+                line += f" anomaly={a.score:.2f}"
+            if e.message and not compact:
+                line += f"\nmessage: {e.message[:300]}"
+            parts.append(quote_block("event", {"id": f"E{e.id}"}, line))
+        for link in ([] if compact else ctx["links"]):
             parts.append(quote_block("correlation", {"level": link.causal_level, "confidence": round(link.confidence, 2)},
                                      link.explanation[:600]))
-        for h in ctx["hypotheses"]:
+        for h in (ctx["hypotheses"][:3] if compact else ctx["hypotheses"]):
+            if compact:  # short block for small local models
+                sup = [x for x in sorted(h.evidence, key=lambda x: -x.weight) if x.role == "supporting"][:6]
+                con = [x for x in h.evidence if x.role == "contradicting"][:2]
+                body = (f"title: {h.title}\nconfidence: {h.confidence:.2f} "
+                        f"({'benign' if h.is_benign_explanation else 'malicious'} explanation, unconfirmed)\n"
+                        f"supporting: {', '.join(f'E{x.event_id}' for x in sup)}\n"
+                        f"contradicting: {'; '.join(f'E{x.event_id}: {x.explanation[:120]}' for x in con) or 'none'}\n"
+                        f"techniques: {', '.join(t['id'] for t in h.mitre_techniques)}")
+                parts.append(quote_block("hypothesis", {"id": f"H{h.rank}"}, body))
+                continue
             body = (f"title: {h.title}\nconfidence: {h.confidence:.2f} (interval {h.ci_low:.2f}-{h.ci_high:.2f})\n"
                     f"benign_explanation: {h.is_benign_explanation}\n"
                     f"supporting: {', '.join(f'E{x.event_id}' for x in h.evidence if x.role == 'supporting')[:600]}\n"
@@ -543,12 +598,26 @@ def build_prompt(question: str, hits: list[Hit], ctx: dict[str, Any] | None) -> 
                     f"techniques: {', '.join(t['id'] + ' ' + t['name'] for t in h.mitre_techniques)}\n"
                     f"evidence_level: {(h.causal_assessment or {}).get('statement', '')}")
             parts.append(quote_block("hypothesis", {"id": f"H{h.rank}"}, body))
-        for c in ctx["counterfactuals"]:
+        for c in (ctx["counterfactuals"][:1] if compact else ctx["counterfactuals"]):
             parts.append(quote_block("simulation", {"type": c.experiment_type}, c.summary[:600]))
     return "Investigation material:\n\n" + "\n\n".join(parts) + f"\n\nAnalyst question: {question}"
 
 
+BARE_REF = re.compile(r"(?<![\[\w])(?:(?:event|hypothesis|document)\s+)?([EHD])(\d{1,9})(?![\]\w])", re.I)
+
+
+def normalize_citations(answer: str, allowed: set[str]) -> str:
+    """Wrap bare references such as 'Event E1783' or 'H1' in citation brackets when (and only when) the
+    id exists in the supplied context. Small models often omit the brackets."""
+    def repl(m: re.Match) -> str:
+        tag = f"{m.group(1).upper()}{m.group(2)}"
+        return f"[{tag}]" if tag in allowed else m.group(0)
+
+    return BARE_REF.sub(repl, answer)
+
+
 def validate_citations(answer: str, allowed: set[str]) -> tuple[str, dict[str, Any]]:
+    answer = normalize_citations(answer, allowed)
     used, invalid = set(), set()
 
     def repl(m: re.Match) -> str:
@@ -593,6 +662,11 @@ def answer(db: Session, question: str, *, investigation: Investigation | None = 
     hyp_refs = [{"id": f"H{h.rank}", "hypothesis_id": h.id, "title": h.title, "confidence": h.confidence,
                  "is_benign": h.is_benign_explanation} for h in (ctx["hypotheses"] if ctx else [])]
     status = llm.provider_status()
+    if GREETING.match(question):
+        return {"answer": greeting_answer(ctx), "mode": llm.BUILTIN_MODE, "provider": status, "citations": [],
+                "evidence_refs": evidence_refs, "hypothesis_refs": hyp_refs,
+                "grounding": {"citations_used": [], "invalid_citations_removed": []}, "warnings": warnings,
+                "retrieval": {"query_expansion": "", "n_hits": 0}}
     if not hits and not has_evidence:
         return {"answer": "**Insufficient evidence.** No knowledge-base passage met the relevance threshold and no "
                           "investigation evidence was supplied, so no answer was generated.",
@@ -600,16 +674,17 @@ def answer(db: Session, question: str, *, investigation: Investigation | None = 
                 "hypothesis_refs": [], "grounding": {"citations_used": [], "invalid_citations_removed": []},
                 "warnings": warnings, "retrieval": {"query_expansion": expansion.strip(), "n_hits": 0}}
     allowed = {c["id"] for c in citations} | {r["id"] for r in evidence_refs} | {r["id"] for r in hyp_refs}
-    mode = "demo-deterministic"
-    if status["provider"] != "demo":
+    mode = llm.BUILTIN_MODE
+    if status["provider"] != "builtin" and not GREETING.match(question):
         try:
-            res = llm.generate(SYSTEM_PROMPT, build_prompt(question, hits, ctx))
+            compact = status["provider"] == "ollama"
+            res = llm.generate(SYSTEM_PROMPT, build_prompt(question, hits, ctx, compact=compact))
             text_out, mode = res.text, f"llm:{res.provider}:{res.model}"
         except llm.LLMUnavailable as exc:
-            warnings.append(f"LLM unavailable ({exc}); showing the deterministic demo answer instead.")
-            text_out = compose_demo_answer(question, hits, ctx)
+            warnings.append(f"AI model unavailable ({exc}); answered with the built-in rule engine instead.")
+            text_out = compose_builtin_answer(question, hits, ctx)
     else:
-        text_out = compose_demo_answer(question, hits, ctx)
+        text_out = compose_builtin_answer(question, hits, ctx)
     cleaned, grounding = validate_citations(text_out, allowed)
     if grounding["invalid_citations_removed"]:
         warnings.append("Citations not present in the supplied context were removed: "

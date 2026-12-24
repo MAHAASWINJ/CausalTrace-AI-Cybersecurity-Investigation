@@ -52,7 +52,7 @@ jobs:
       APP_ENV: test
       SECRET_KEY: ci-only-secret-key-not-used-anywhere-else-0123456789
       DATABASE_URL: postgresql+psycopg://ct:ct-ci-password@localhost:5432/ct
-      LLM_PROVIDER: demo
+      LLM_PROVIDER: builtin
       AUTH_RATE_LIMIT_PER_MINUTE: "1000"
     steps:
       - uses: actions/checkout@v4

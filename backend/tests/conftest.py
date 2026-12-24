@@ -19,7 +19,7 @@ os.environ.update({
     "DATA_DIR": str(_TMP / "var"),
     "MODEL_DIR": str(_TMP / "models"),
     "REDIS_URL": "",
-    "LLM_PROVIDER": "demo",
+    "LLM_PROVIDER": "builtin",
     "EMBEDDING_BACKEND": "hashing",
     "RATE_LIMIT_PER_MINUTE": "100000",
     "AUTH_RATE_LIMIT_PER_MINUTE": "100000",

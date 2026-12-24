@@ -16,7 +16,7 @@ incomplete           multi_stage with missing log sources, missing fields and
 contradictory        multi_stage with endpoint clock skew, duplicate
                      forwarding, a firewall/endpoint outcome conflict and a
                      device-IP mapping conflict
-demo                 background + suspicious_auth + multi_stage on different users
+combined             background + suspicious_auth + multi_stage on different users
 """
 from __future__ import annotations
 
@@ -25,7 +25,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-SCENARIOS = ("normal", "suspicious_auth", "multi_stage", "incomplete", "contradictory", "demo")
+SCENARIOS = ("normal", "suspicious_auth", "multi_stage", "incomplete", "contradictory", "combined")
 
 TRUE_HYPOTHESIS = {
     "normal": None,
@@ -324,14 +324,14 @@ def generate(scenario: str, seed: int = 42, days: int = 3, n_users: int = 20,
         })
 
     victims = g.rng.sample(g.people, k=2)
-    if scenario in ("suspicious_auth", "demo"):
+    if scenario in ("suspicious_auth", "combined"):
         inc = f"INC-{seed}-AUTH"
         recs = g.suspicious_auth(victims[0], inc, g.incident_time())
         add_truth(inc, "credential_compromise", recs, victims[0])
-    if scenario in ("multi_stage", "incomplete", "contradictory", "demo"):
+    if scenario in ("multi_stage", "incomplete", "contradictory", "combined"):
         inc = f"INC-{seed}-MS"
-        victim = victims[1] if scenario == "demo" else victims[0]
-        t0 = g.incident_time() + (timedelta(hours=3) if scenario == "demo" else timedelta())
+        victim = victims[1] if scenario == "combined" else victims[0]
+        t0 = g.incident_time() + (timedelta(hours=3) if scenario == "combined" else timedelta())
         stages = g.multi_stage(victim, inc, t0)
         notes: list[str] = []
         if scenario == "incomplete":

@@ -1,7 +1,7 @@
 """Small key-value abstraction backed by Redis, with an in-process fallback.
 
 Redis is used for token revocation, rate limiting and short-lived caches.
-When REDIS_URL is unset (unit tests, single-process demo) an in-memory store
+When REDIS_URL is unset (unit tests, single-process deployments) an in-memory store
 with identical semantics is used instead.
 """
 from __future__ import annotations

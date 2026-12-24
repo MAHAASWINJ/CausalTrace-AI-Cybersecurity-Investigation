@@ -25,7 +25,7 @@ test("documentation screenshots", async ({ page }) => {
     const t = sessionStorage.getItem("ct.token");
     const r = await fetch("/api/v1/investigations", { headers: { Authorization: `Bearer ${t}` } });
     const list = (await r.json()) as { id: number; title: string }[];
-    return list.find((i) => i.title.startsWith("Demo: suspicious"))?.id ?? list[0]?.id;
+    return list.find((i) => i.title.startsWith("Case: suspicious"))?.id ?? list[0]?.id;
   });
 
   const shots: [string, string, string][] = [
@@ -56,7 +56,7 @@ test("documentation screenshots", async ({ page }) => {
   await page.goto(`/assistant?investigation=${inv}`);
   await page.getByLabel("Question").fill("Explain the reconstructed incident. Which MITRE ATT&CK techniques are relevant?");
   await page.getByRole("button", { name: "Send" }).click();
-  await expect(page.getByTestId("assistant-answer").last()).toContainText("Possible explanations");
+  await expect(page.getByTestId("assistant-answer").last()).toContainText(/\[(E|H)\d+\]|Possible explanations/, { timeout: 360_000 });
   await page.screenshot({ path: `${OUT}/11-assistant.png`, fullPage: true });
 
   expect(errors.filter((e) => !/401/.test(e))).toEqual([]);

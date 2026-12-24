@@ -112,8 +112,9 @@ test("full investigation workflow", async ({ page }) => {
   await page.getByLabel("Question").fill("Explain the reconstructed incident. What evidence contradicts it?");
   await page.getByRole("button", { name: "Send" }).click();
   const answer = page.getByTestId("assistant-answer").last();
-  await expect(answer).toContainText("Possible explanations");
-  await expect(page.getByText(/citations verified/).last()).toBeVisible();
+  // works with either answer source: built-in rule engine (CI) or a local AI model (can take minutes on a CPU)
+  await expect(answer).toContainText(/\[(E|H)\d+\]|Direct observations|Possible explanations/, { timeout: 360_000 });
+  await expect(page.getByText(/built-in rule engine · no AI model|AI model ·/).last()).toBeVisible();
 
   // 11. PDF report
   await page.getByRole("link", { name: "Reports" }).click();

@@ -5,7 +5,7 @@ tags: [policy, access-control, incident-response]
 ---
 # Example Corp access control and escalation policy
 
-This fictional policy is part of the CausalTrace demonstration data.
+This fictional policy is part of the CausalTrace sample data.
 
 ## Privileged access
 Only members of the IT operations team (accounts prefixed "it.") may change group memberships. Every privileged

@@ -15,7 +15,7 @@ import { fmtNum, fmtTime, humanize } from "@/lib/utils";
 interface IngestReport { accepted: number; rejected: number; duplicates: number; warnings: number; errors: string[]; timestamp_quality: Record<string, number>; event_types: Record<string, number> }
 
 const SCENARIOS = [
-  ["demo", "Demo: credential attack + multi-stage intrusion"],
+  ["combined", "Combined: credential attack + multi-stage intrusion"],
   ["normal", "Normal activity only"],
   ["suspicious_auth", "Suspicious authentication"],
   ["multi_stage", "Multi-stage incident"],
@@ -30,7 +30,7 @@ export default function IngestionPage() {
   const [busy, setBusy] = useState(false);
   const [report, setReport] = useState<{ name: string; report: IngestReport } | null>(null);
   const [drag, setDrag] = useState(false);
-  const [gen, setGen] = useState({ scenario: "demo", seed: 42, days: 3 });
+  const [gen, setGen] = useState({ scenario: "combined", seed: 42, days: 3 });
   const [genBusy, setGenBusy] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
 
@@ -113,7 +113,7 @@ export default function IngestionPage() {
             </CardBody>
           </Card>
           <Card>
-            <CardHeader title="Generate synthetic scenario" icon={<FlaskConical />} description="Reproducible, labelled data for demonstrations and evaluation (documentation IP ranges only)." />
+            <CardHeader title="Generate synthetic scenario" icon={<FlaskConical />} description="Reproducible, labelled data for testing and evaluation (documentation IP ranges only)." />
             <CardBody className="space-y-3">
               <Field label="Scenario" htmlFor="scenario">
                 <Select id="scenario" className="w-full" value={gen.scenario} onChange={(e) => setGen({ ...gen, scenario: e.target.value })}>

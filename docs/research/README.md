@@ -115,7 +115,7 @@ On normal-only data CausalTrace selected 3.8 % of benign events vs 10.0 % (time 
 | stage-count baseline | 0.550 | 0.771 | 0.550 | 0.771 | 1.000 |
 
 v2 top-hypothesis evidence coverage 0.949, support precision 0.997, false-incident rate on normal data 0.000.
-→ Supports H2 against the naive baseline. **H3 is not demonstrated:** after the v2 fixes all ablations reach the
+→ Supports H2 against the naive baseline. **H3 is not shown:** after the v2 fixes all ablations reach the
 same ceiling on these scenarios, so the contribution of individual components cannot be separated here. In v1 the
 contradiction term *hurt* ranking (the ablation without it scored higher); validation-set analysis traced this
 to nested hypotheses and to periodicity ignoring connection destinations (see §6).

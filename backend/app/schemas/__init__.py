@@ -74,7 +74,7 @@ class AdminUserUpdate(BaseModel):
 
 # --- datasets / events ------------------------------------------------------
 class GenerateRequest(BaseModel):
-    scenario: Literal["normal", "suspicious_auth", "multi_stage", "incomplete", "contradictory", "demo"] = "demo"
+    scenario: Literal["normal", "suspicious_auth", "multi_stage", "incomplete", "contradictory", "combined"] = "combined"
     seed: int = Field(default=42, ge=0, le=2**31 - 1)
     days: int = Field(default=3, ge=1, le=14)
     n_users: int = Field(default=20, ge=3, le=200)
@@ -183,7 +183,7 @@ class DiscriminateRequest(BaseModel):
 
 # --- rag / knowledge --------------------------------------------------------
 class RagQuery(BaseModel):
-    question: str = Field(min_length=3, max_length=2000)
+    question: str = Field(min_length=1, max_length=2000)
     investigation_id: int | None = None
     top_k: int = Field(default=6, ge=1, le=20)
     source_types: list[Literal["mitre", "nist", "cve", "policy", "documentation", "upload"]] | None = None

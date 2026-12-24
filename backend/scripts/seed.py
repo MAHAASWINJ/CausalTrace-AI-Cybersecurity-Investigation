@@ -1,10 +1,10 @@
-"""Seed a local CausalTrace instance with demonstration data.
+"""Seed a local CausalTrace instance with sample data.
 
 Usage (from backend/):
     python -m scripts.seed --all                 # everything below
     python -m scripts.seed --admin               # admin from ADMIN_EMAIL / ADMIN_PASSWORD
     python -m scripts.seed --knowledge           # sample knowledge base
-    python -m scripts.seed --demo                # datasets, model, detection, demo investigation
+    python -m scripts.seed --sample-data               # datasets, model, detection, sample investigations
 
 The admin password is read from the environment and never printed.
 """
@@ -64,22 +64,22 @@ def _dataset(db, scenario: str, seed: int, name: str, owner: int | None) -> Data
     return ds
 
 
-def seed_demo(db, owner: int | None) -> None:
+def seed_sample_data(db, owner: int | None) -> None:
     base = _dataset(db, "normal", 1000, "Baseline · normal activity (training)", owner)
-    demo = _dataset(db, "demo", 42, "Demo · VPN brute force + multi-stage intrusion", owner)
+    combined = _dataset(db, "combined", 42, "Combined scenario · VPN brute force + multi-stage intrusion", owner)
     contra = _dataset(db, "contradictory", 7, "Scenario · contradictory evidence", owner)
     model = active_model(db)
     if model is None:
         model = anomaly_service.train(db, [base.id], DetectorConfig(), user_id=owner)
         log.info("trained %s %s", model.name, model.version)
-    for ds in (demo, contra):
+    for ds in (combined, contra):
         if not db.scalar(select(Anomaly.id).join(SecurityEvent, SecurityEvent.id == Anomaly.event_id)
                          .where(SecurityEvent.dataset_id == ds.id, Anomaly.model_version_id == model.id).limit(1)):
             res = anomaly_service.detect(db, ds.id, model)
             log.info("detection on %s: %d/%d anomalous", ds.name, res["n_anomalies"], res["n_events"])
-    if db.scalar(select(Investigation.id).where(Investigation.title.like("Demo:%"))):
+    if db.scalar(select(Investigation.id).where(Investigation.title.like("Case:%"))):
         return
-    for ds, title in ((demo, "Demo: suspicious VPN access and data staging"), (contra, "Demo: conflicting telemetry on ws host")):
+    for ds, title in ((combined, "Case: suspicious VPN access and data staging"), (contra, "Case: conflicting telemetry on ws host")):
         top = db.execute(select(SecurityEvent.id).join(Anomaly, Anomaly.event_id == SecurityEvent.id)
                          .where(SecurityEvent.dataset_id == ds.id, Anomaly.model_version_id == model.id)
                          .order_by(Anomaly.score.desc()).limit(12)).scalars().all()
@@ -100,9 +100,9 @@ def main() -> int:
     p.add_argument("--all", action="store_true")
     p.add_argument("--admin", action="store_true")
     p.add_argument("--knowledge", action="store_true")
-    p.add_argument("--demo", action="store_true")
+    p.add_argument("--sample-data", action="store_true")
     a = p.parse_args()
-    if not any((a.all, a.admin, a.knowledge, a.demo)):
+    if not any((a.all, a.admin, a.knowledge, a.sample_data)):
         p.print_help()
         return 1
     if get_settings().is_sqlite:
@@ -113,8 +113,8 @@ def main() -> int:
         if a.all or a.knowledge:
             added = seed_knowledge_base(db)
             log.info("knowledge base: %d documents added", len(added))
-        if a.all or a.demo:
-            seed_demo(db, admin.id if admin else None)
+        if a.all or a.sample_data:
+            seed_sample_data(db, admin.id if admin else None)
     return 0
 
 

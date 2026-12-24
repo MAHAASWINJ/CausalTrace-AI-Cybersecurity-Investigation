@@ -19,7 +19,7 @@ import re
 from dataclasses import dataclass, field
 from typing import Any
 
-from sqlalchemy import select, text
+from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
@@ -35,12 +35,12 @@ from app.models import (
     SecurityEvent,
 )
 from app.rag import llm
-from app.rag.embeddings import cosine, get_embedder, tokenize
+from app.rag.embeddings import cosine, get_embedder, keyword_tokens
 from app.rag.safety import CITATION, detect_injection, quote_block
 from app.services.evidence_service import anomaly_map
 
 MAX_QUESTION = 2000
-ALPHA = 0.8  # weight of vector similarity in the hybrid retrieval score
+
 IP_RX = re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b")
 EVENT_RX = re.compile(r"(?:event\s*#?|#)(\d{1,9})\b", re.I)
 
@@ -89,44 +89,81 @@ class Hit:
                 "injection_flagged": bool(self.injection_reasons)}
 
 
-def _keyword(q: set[str], content: str) -> float:
-    if not q:
-        return 0.0
-    c = set(tokenize(content))
-    return len(q & c) / len(q)
+BM25_K1, BM25_B = 1.2, 0.75
+BM25_SATURATION = 2.0     # kw = bm25 / (bm25 + 2): absolute (not max-normalised) so irrelevant queries stay low
+FULL_SCAN_LIMIT = 5000    # below this many chunks every chunk is scored lexically (exact BM25 statistics)
+
+
+def vector_weight() -> float:
+    """Weight of embedding similarity in the hybrid score. The offline hashing embedder is lexical
+    and noisy for short questions, so BM25 dominates; a semantic model is trusted more."""
+    return 0.7 if get_settings().embedding_backend == "sentence-transformers" else 0.3
+
+
+def bm25_scores(query_tokens: list[str], docs: list[list[str]]) -> list[float]:
+    import math
+
+    n = len(docs)
+    if not n or not query_tokens:
+        return [0.0] * n
+    avgdl = sum(len(d) for d in docs) / n or 1.0
+    df: dict[str, int] = {}
+    for d in docs:
+        for t in set(d):
+            df[t] = df.get(t, 0) + 1
+    out = []
+    qset = set(query_tokens)
+    for d in docs:
+        tf: dict[str, int] = {}
+        for t in d:
+            if t in qset:
+                tf[t] = tf.get(t, 0) + 1
+        s = 0.0
+        for t, f in tf.items():
+            idf = math.log(1 + (n - df[t] + 0.5) / (df[t] + 0.5))
+            s += idf * f * (BM25_K1 + 1) / (f + BM25_K1 * (1 - BM25_B + BM25_B * len(d) / avgdl))
+        out.append(s)
+    return out
 
 
 def retrieve(db: Session, query: str, *, top_k: int | None = None, source_types: list[str] | None = None,
              document_ids: list[int] | None = None, min_score: float | None = None) -> list[Hit]:
+    """Hybrid retrieval: w·cosine(embedding) + (1-w)·saturated BM25 over title + section + text."""
     s = get_settings()
     k = top_k or s.rag_top_k
     floor = s.rag_min_score if min_score is None else min_score
     emb = get_embedder()
     qv = emb.embed([query])[0]
-    qt = set(tokenize(query))
+    qt = keyword_tokens(query)
     stmt = (select(DocumentChunk, KnowledgeDocument).join(KnowledgeDocument)
             .where(DocumentChunk.embedding_model == emb.name))
     if source_types:
         stmt = stmt.where(KnowledgeDocument.source_type.in_(source_types))
     if document_ids:
         stmt = stmt.where(KnowledgeDocument.id.in_(document_ids))
-    if db.bind.dialect.name == "postgresql":
-        # ANN-style prefilter with pgvector cosine distance, then hybrid re-scoring
+    total = db.scalar(select(func.count()).select_from(DocumentChunk).where(DocumentChunk.embedding_model == emb.name)) or 0
+    if db.bind.dialect.name == "postgresql" and total > FULL_SCAN_LIMIT:
+        # large corpora: ANN prefilter with pgvector cosine distance, then hybrid re-scoring
         vec = "[" + ",".join(f"{x:.6f}" for x in qv) + "]"
         ids = [r[0] for r in db.execute(text(
             "SELECT id FROM document_chunks WHERE embedding_model = :m "
-            "ORDER BY embedding <=> CAST(:v AS vector) LIMIT :n"), {"m": emb.name, "v": vec, "n": max(50, k * 8)})]
+            "ORDER BY embedding <=> CAST(:v AS vector) LIMIT :n"), {"m": emb.name, "v": vec, "n": max(200, k * 20)})]
         stmt = stmt.where(DocumentChunk.id.in_(ids or [-1]))
+    rows = list(db.execute(stmt))
+    texts = [keyword_tokens(f"{doc.title} {(ch.chunk_metadata or {}).get('section') or ''} {ch.content}")
+             for ch, doc in rows]
+    bm = bm25_scores(qt, texts)
+    w = vector_weight()
     hits = []
-    for ch, doc in db.execute(stmt):
-        v = cosine(qv, ch.embedding or [])
-        kw = _keyword(qt, ch.content + " " + doc.title)
-        score = ALPHA * v + (1 - ALPHA) * kw
+    for (ch, doc), b in zip(rows, bm, strict=True):
+        v = max(0.0, cosine(qv, ch.embedding or []))
+        kw = b / (b + BM25_SATURATION)
+        score = w * v + (1 - w) * kw
         if ch.injection_suspected:
             score *= 0.5
         hits.append(Hit(ch.id, doc.id, doc.title, doc.source_type, doc.source_url, ch.chunk_index,
                         (ch.chunk_metadata or {}).get("section"), ch.content, score, v, kw, ch.injection_reasons or []))
-    hits.sort(key=lambda h: -h.score)
+    hits.sort(key=lambda h: (-h.score, h.chunk_id))
     return [h for h in hits if h.score >= floor][:k]
 
 
@@ -193,6 +230,22 @@ def investigation_context(db: Session, inv: Investigation, question: str) -> dic
             wanted[e] = max(wanted.get(e, 0), 1.0)
     for m in EVENT_RX.findall(question):
         wanted[int(m)] = 1.0
+    # events of the hypothesis stages the question is about come first
+    concepts = question_concepts(question)
+    if concepts:
+        stage_keys = {s for c in concepts for s in CONCEPTS[c][2]}
+        for h in hyps[:4]:
+            for stage, info in (h.stage_assignments or {}).items():
+                if stage in stage_keys:
+                    for eid in info.get("event_ids", [])[:8]:
+                        wanted[eid] = max(wanted.get(eid, 0), 5.0)
+    # entities named in the question (users, hosts) pull in their events
+    named = set(keyword_tokens(question)) | {t.lower() for t in re.findall(r"[\w.\-]+", question)}
+    if named:
+        for e in db.scalars(select(SecurityEvent).join(InvestigationEvent, InvestigationEvent.event_id == SecurityEvent.id)
+                            .where(InvestigationEvent.investigation_id == inv.id,
+                                   (SecurityEvent.user_name.in_(named)) | (SecurityEvent.device.in_(named))).limit(15)):
+            wanted[e.id] = max(wanted.get(e.id, 0), 4.0)
     links = list(db.scalars(select(EvidenceRelationship).where(
         EvidenceRelationship.investigation_id == inv.id, EvidenceRelationship.relation_type == "correlated_with",
         EvidenceRelationship.causal_level.in_(["mechanistic", "associational"]))
@@ -205,7 +258,7 @@ def investigation_context(db: Session, inv: Investigation, question: str) -> dic
         referenced += [x.event_id for x in sup + con]
     for link in links[:5]:
         referenced += link.supporting_event_ids[:2]
-    ids = list(dict.fromkeys([i for i, _ in sorted(wanted.items(), key=lambda kv: -kv[1])][:30] + referenced))
+    ids = list(dict.fromkeys([i for i, _ in sorted(wanted.items(), key=lambda kv: -kv[1])][:40] + referenced))
     events = {e.id: e for e in db.scalars(select(SecurityEvent).where(SecurityEvent.id.in_(ids or [-1])))}
     amap = anomaly_map(db, list(events))
     rel = {r.event_id: r for r in db.scalars(select(EvidenceReliability).where(
@@ -232,6 +285,35 @@ def _intent(q: str) -> set[str]:
     return tags
 
 
+# Question concepts: regex over the question -> (label, event types, hypothesis stage keys, recommendation key)
+CONCEPTS: dict[str, tuple[re.Pattern, set[str], set[str], str]] = {
+    "data exfiltration": (re.compile(r"exfil|\bcop(y|ied)\b|transfer|upload|steal|stole|\bdata\b.*\bout\b|leak|"
+                                     r"out of the network|sen[dt]\b.*(out|external)|\bbytes?\b", re.I),
+                          {"network_connection", "file_access"}, {"exfiltration", "transfer", "collection", "staging"},
+                          "data_exfiltration"),
+    "credential access": (re.compile(r"log ?in|log ?on|password|brute|credential|\bvpn\b|guess|spray|authenticat|"
+                                     r"\baccounts?\b", re.I),
+                          {"login_failure", "login_success"}, {"credential_attack", "account_access", "few_failures",
+                                                              "recovery"}, "credential_compromise"),
+    "privilege escalation": (re.compile(r"privilege|\badmin|escalat|\bgroup\b|\broot\b|elevat", re.I),
+                             {"privilege_change", "account_change"}, {"escalation", "admin_change", "privileged_use"},
+                             "privilege_escalation"),
+    "lateral movement": (re.compile(r"lateral|spread|pivot|\bmov(e|ed|ing)\b|other (hosts|machines|servers)|"
+                                    r"which (hosts|machines|servers)", re.I),
+                         {"login_success"}, {"lateral_movement", "remote_logons", "remote_activity"}, "lateral_movement"),
+    "malicious execution": (re.compile(r"powershell|command|script|execut|malware|\bprocess", re.I),
+                            {"process_start"}, {"execution", "c2", "staging"}, "malicious_execution"),
+}
+
+
+def question_concepts(question: str) -> list[str]:
+    return [name for name, (rx, *_rest) in CONCEPTS.items() if rx.search(question)]
+
+
+CASE_REFERENCE = re.compile(r"\b(attacker|incident|investigation|case|this|these|our|we|happened|did|was|were|"
+                            r"evidence|events?|hypothes[ie]s|suspicious)\b", re.I)
+
+
 def _event_line(e: SecurityEvent, a, r) -> str:
     who = ", ".join(filter(None, [f"user {e.user_name}" if e.user_name else None,
                                   f"device {e.device}" if e.device else None,
@@ -250,32 +332,116 @@ def _sentences(text: str) -> list[str]:
     return [s.strip() for s in re.split(r"(?<=[.!?])\s", body) if len(s.strip()) > 3]
 
 
+def _event_relevance(e: SecurityEvent, q_tokens: set[str], concept_types: set[str]) -> float:
+    text = " ".join(filter(None, [e.event_type.replace("_", " "), e.user_name, e.device, e.src_ip, e.dst_ip,
+                                  e.process, e.file_path, e.resource, e.outcome, e.message]))
+    overlap = len(q_tokens & set(keyword_tokens(text)))
+    return overlap + (2.0 if e.event_type in concept_types else 0.0)
+
+
+def _fmt_bytes(b: int | None) -> str:
+    if not b:
+        return "0 B"
+    for unit in ("B", "KB", "MB", "GB", "TB"):
+        if b < 1024:
+            return f"{b:.0f} {unit}"
+        b /= 1024
+    return f"{b:.0f} PB"
+
+
+def _concept_answer(concept: str, ctx: dict[str, Any], by_id: dict[int, SecurityEvent]) -> list[str]:
+    """Sentences answering a concept-level question strictly from recorded stages and contradictions."""
+    _rx, types, stages, _rec = CONCEPTS[concept]
+    lines: list[str] = []
+    found = False
+    for h in ctx["hypotheses"][:4]:
+        for stage, info in (h.stage_assignments or {}).items():
+            ids = [i for i in info.get("event_ids", []) if i in by_id]
+            if stage not in stages or info.get("score", 0) <= 0.15 or not ids:
+                continue
+            found = True
+            examples = []
+            for i in ids[:3]:
+                e = by_id[i]
+                if e.event_type == "network_connection":
+                    examples.append(f"{_fmt_bytes(e.bytes_out)} from {e.device or e.src_ip} to {e.dst_ip}:{e.dst_port} "
+                                    f"({e.outcome or 'outcome not recorded'}, reported by {e.source}) [E{i}]")
+                elif e.event_type == "file_access":
+                    examples.append(f"{e.user_name or '?'} read {e.file_path} on {e.device} [E{i}]")
+                elif e.event_type in ("login_failure", "login_success"):
+                    examples.append(f"{e.event_type.replace('_', ' ')} for {e.user_name} from {e.src_ip} to {e.device} [E{i}]")
+                else:
+                    examples.append(f"{e.event_type.replace('_', ' ')} by {e.user_name or '?'} on {e.device}"
+                                    f"{' (' + e.process[:50] + ')' if e.process else ''} [E{i}]")
+            lines.append(f"- Stage **{stage.replace('_', ' ')}** of [H{h.rank}] {h.title} is supported by "
+                         f"{len(info.get('event_ids', []))} record(s), e.g. " + "; ".join(examples) + ".")
+        for x in h.evidence:
+            if x.role == "contradicting" and x.event_id in by_id and by_id[x.event_id].event_type in types:
+                lines.append(f"- However, [E{x.event_id}] contradicts this: {x.explanation}")
+        if found:
+            break
+    if not found:
+        hint = next((m["hint"] for h in ctx["hypotheses"][:4] for m in (h.missing_evidence or [])
+                     if m.get("stage") in stages), None)
+        lines.append(f"- No recorded event in this investigation matches **{concept}**. Absence of evidence is not "
+                     f"evidence of absence" + (f" — to check, collect: {hint}" if hint else "") + ".")
+    return lines
+
+
 def compose_demo_answer(question: str, hits: list[Hit], ctx: dict[str, Any] | None) -> str:
     intents = _intent(question)
+    concepts = question_concepts(question)
+    q_tokens = set(keyword_tokens(question))
+    about_case = bool(ctx) and bool(concepts or intents or CASE_REFERENCE.search(question) or IP_RX.search(question)
+                                    or EVENT_RX.search(question) or needs_context_expansion(question))
     out: list[str] = ["> **Demo mode — deterministic summary.** Composed from retrieved records by fixed rules; "
                       "no language model was used.", ""]
-    if ctx and ctx["events"]:
-        out.append("### Direct observations")
-        for e in ctx["events"][:10]:
+    by_id = {e.id: e for e in (ctx["events"] if ctx else [])}
+
+    if hits and not about_case:  # general knowledge question: lead with the knowledge base
+        out.append("### From the knowledge base")
+        for i, h in enumerate(hits[:3], start=1):
+            sents = [s for s in _sentences(h.content) if len(s) > 25][:3]
+            if sents:
+                out.append(f"- **{h.title}**: {' '.join(sents)[:600]} [D{i}]")
+        out.append("")
+
+    if ctx and concepts and ctx["hypotheses"]:
+        out.append("### Answer from the recorded evidence")
+        for c in concepts:
+            out += _concept_answer(c, ctx, by_id)
+        out.append("- These are recorded observations and unconfirmed hypotheses; they do not by themselves prove the "
+                   "activity occurred as described.")
+        out.append("")
+
+    if ctx and ctx["events"] and about_case:
+        concept_types = {t for c in concepts for t in CONCEPTS[c][1]}
+        ranked = sorted(ctx["events"], key=lambda e: -_event_relevance(e, q_tokens, concept_types))
+        shown = ranked[:8]
+        out.append("### Direct observations" + (" (most relevant to the question)" if concepts or q_tokens else ""))
+        for e in sorted(shown, key=lambda e: (e.timestamp is None, e.timestamp)):
             out.append(f"- {_event_line(e, ctx['anomalies'].get(e.id), ctx['reliability'].get(e.id))}")
         out.append("")
-        scored = [(e, ctx["anomalies"][e.id]) for e in ctx["events"] if e.id in ctx["anomalies"]]
+        scored = [(e, ctx["anomalies"][e.id]) for e in shown if e.id in ctx["anomalies"]]
         if scored:
             out.append("### Model predictions")
-            for e, a in sorted(scored, key=lambda x: -x[1].score)[:6]:
+            for e, a in sorted(scored, key=lambda x: -x[1].score)[:4]:
                 out.append(f"- Isolation Forest score {a.score:.2f} ({a.risk_level}{', anomalous' if a.is_anomaly else ''}) "
                            f"for [E{e.id}]: {a.explanation}")
             out.append("")
-        if ctx["links"]:
+        if ctx["links"] and ("why" in intents or not concepts):
             out.append("### Correlation findings")
-            for link in ctx["links"][:5]:
+            for link in ctx["links"][:4]:
                 a, b = link.supporting_event_ids[:2]
                 out.append(f"- [E{a}] → [E{b}] — {link.causal_level.replace('_', ' ')} link, confidence "
                            f"{link.confidence:.2f}. {link.explanation.split('. ')[-1] if link.explanation else ''}")
             out.append("")
-    if ctx and ctx["hypotheses"]:
+    if ctx and ctx["hypotheses"] and about_case:
+        stage_keys = {s for c in concepts for s in CONCEPTS[c][2]}
+        hyps = [h for h in ctx["hypotheses"][:4]
+                if not stage_keys or h.rank == 1 or stage_keys & set(h.stage_assignments or {})]
         out.append("### Possible explanations (hypotheses — not confirmed)")
-        for h in ctx["hypotheses"][:4]:
+        for h in hyps:
             out.append(f"- [H{h.rank}] **{h.title}** — confidence {h.confidence:.2f} (90% interval "
                        f"{h.ci_low:.2f}–{h.ci_high:.2f}); {'benign' if h.is_benign_explanation else 'malicious'} explanation.")
             sup = [x for x in h.evidence if x.role == "supporting"]
@@ -301,17 +467,25 @@ def compose_demo_answer(question: str, hits: list[Hit], ctx: dict[str, Any] | No
             out.append(f"- {imp.summary}" if imp else
                        "- No evidence-importance experiment has been run yet; run one in the Counterfactual Lab.")
             out.append("")
-    if hits:
+    if hits and about_case:
         out.append("### Relevant knowledge")
         for i, h in enumerate(hits[:4], start=1):
             first = _sentences(h.content)[0][:300] if _sentences(h.content) else ""
             flag = " _(source contains instruction-like text; treated as data)_" if h.injection_reasons else ""
             out.append(f"- {h.title}{' — ' + h.section if h.section else ''}: {first} [D{i}]{flag}")
         out.append("")
+    elif hits:
+        flagged = [i for i, h in enumerate(hits[:3], start=1) if h.injection_reasons]
+        if flagged:
+            out.append("_Sources " + ", ".join(f"[D{i}]" for i in flagged) +
+                       " contain instruction-like text; treated as data._")
+            out.append("")
     recs: list[str] = []
-    if ctx and ctx["hypotheses"]:
+    if ctx and ctx["hypotheses"] and about_case:
         top = ctx["hypotheses"][0]
-        recs += [f"{r} [H{top.rank}]" for r in RECOMMENDATIONS.get(top.template_key, [])]
+        focus = [CONCEPTS[c][3] for c in concepts]
+        for key in dict.fromkeys(focus or [top.template_key]):
+            recs += [f"{r} [H{top.rank}]" for r in RECOMMENDATIONS.get(key, [])]
         recs += [f"Collect: {m['hint']} [H{top.rank}]" for m in top.missing_evidence[:2]]
     for i, h in enumerate(hits[:4], start=1):
         for sent in _sentences(h.content):
@@ -443,4 +617,4 @@ def answer(db: Session, question: str, *, investigation: Investigation | None = 
     return {"answer": cleaned, "mode": mode, "provider": status, "citations": citations, "evidence_refs": evidence_refs,
             "hypothesis_refs": hyp_refs, "grounding": grounding, "warnings": warnings,
             "retrieval": {"query_expansion": expansion.strip() if needs_context_expansion(question) else "",
-                          "n_hits": len(hits), "alpha": ALPHA}}
+                          "n_hits": len(hits), "vector_weight": vector_weight()}}

@@ -133,6 +133,14 @@ specific questions) while improving context-dependent questions (P@3 0.417 → 0
 not help (MRR 0.862). A question-routing rule reached P@3 0.399 / MRR 0.928, but it was designed after seeing
 these results and is **not** an independent validation. → H5 holds only for context-dependent questions.
 
+**Retrieval (v3, [results](results/evaluation_v3_test_seeds_101-110.md)):** live testing showed that the offline
+hashing embedder produced near-random similarities for short free-form questions (a Log4Shell question did not
+retrieve the Log4Shell document). The lexical component was replaced by saturated BM25 with light stemming and
+weighted 0.7 (embedding 0.3) when the hashing embedder is active. Specific questions asked as-is: MRR 1.000
+(P@3 0.333); context-dependent questions with expansion: P@3 0.750, MRR 1.000; routed overall: P@3 0.438,
+MRR 1.000. Both the retrieval change and the routing rule were designed after inspecting these queries, so v3
+retrieval figures are development results, not held-out evidence. Other v3 metrics are identical to v2.
+
 **Latency:** expansion + reconstruction (including bootstrap) mean 171 ms, p95 244 ms per investigation
 (single process; timings vary with machine load — an earlier identical run measured 229 / 370 ms).
 
@@ -145,7 +153,8 @@ these results and is **not** an independent validation. → H5 holds only for co
 | First admin change with a change ticket flagged as escalation | change-management evidence ignored without history | ticket-referenced business-hours changes support the benign-admin explanation |
 | Run-to-run variation; rare very slow expansions | set iteration order (hash seed) and hub entities | deterministic ordering, time-indexed candidate search, hub capping |
 
-The v2 test run was executed once after these changes.
+The v2 test run was executed once after these changes. v3 changed only retrieval (BM25 lexical scoring) and the
+deterministic answer composer (question-aware answers); see §5.
 
 ## 7. Limitations
 

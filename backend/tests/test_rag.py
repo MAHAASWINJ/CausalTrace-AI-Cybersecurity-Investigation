@@ -82,6 +82,39 @@ def test_rag_answer_cites_sources_in_demo_mode(client, analyst):
     assert set(a["grounding"]["citations_used"]) <= {c["id"] for c in a["citations"]}
 
 
+def test_free_form_knowledge_question_retrieves_the_right_document(client, analyst):
+    _seed(client, analyst)
+    r = client.post("/api/v1/rag/query", headers=analyst,
+                    json={"question": "How does the Log4Shell vulnerability work and how do I detect it?"}).json()
+    assert r["citations"] and "CVE-2021-44228" in r["citations"][0]["title"]
+    assert "JNDI" in r["answer"]
+
+
+def test_demo_answer_depends_on_the_question(client):
+    """Different questions about the same investigation must produce different, question-focused answers."""
+    from tests.conftest import hdr, register_and_login
+
+    h = hdr(register_and_login(client))
+    base = client.post("/api/v1/datasets/generate", headers=h, json={"scenario": "normal", "seed": 950}).json()
+    inc = client.post("/api/v1/datasets/generate", headers=h, json={"scenario": "multi_stage", "seed": 951}).json()
+    client.post("/api/v1/anomaly/train", headers=h, json={"dataset_ids": [base["dataset"]["id"]]})
+    client.post("/api/v1/anomaly/detect", headers=h, json={"dataset_id": inc["dataset"]["id"]})
+    top = client.get(f"/api/v1/anomaly/results?dataset_id={inc['dataset']['id']}&page_size=10", headers=h).json()["items"]
+    inv = client.post("/api/v1/investigations", headers=h, json={"title": "Question focus", "event_ids": [e["id"] for e in top]}).json()
+    client.post(f"/api/v1/investigations/{inv['id']}/expand", headers=h, json={"apply": True})
+    client.post(f"/api/v1/investigations/{inv['id']}/reconstruct", headers=h)
+
+    def ask(q):
+        return client.post("/api/v1/rag/query", headers=h, json={"question": q, "investigation_id": inv["id"]}).json()
+
+    exfil = ask("Did the attacker manage to copy data out of the network?")
+    logins = ask("Which hosts did the account log into?")
+    assert "Answer from the recorded evidence" in exfil["answer"] and "exfiltration" in exfil["answer"]
+    assert "lateral movement" in logins["answer"] or "account access" in logins["answer"]
+    assert exfil["answer"] != logins["answer"]
+    assert not exfil["grounding"]["invalid_citations_removed"] and not logins["grounding"]["invalid_citations_removed"]
+
+
 def test_insufficient_evidence(client, analyst):
     r = client.post("/api/v1/rag/query", headers=analyst,
                     json={"question": "zxqv blorptastic quantum marmalade", "top_k": 3})

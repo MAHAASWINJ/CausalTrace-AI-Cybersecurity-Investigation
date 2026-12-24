@@ -98,7 +98,7 @@ flowchart LR
 | Data | PostgreSQL 16 + pgvector (HNSW cosine index), Redis 7; SQLite fallback for tests/quick start |
 | ML / analytics | scikit-learn (Isolation Forest), pandas, NumPy, SciPy, NetworkX; custom Mantel–Haenszel association model |
 | RAG | LangChain text splitters, hashing embedder (offline) or Sentence Transformers, Anthropic SDK (`claude-opus-5-5` default) or OpenAI-compatible API |
-| Testing | Pytest (60 tests), Vitest + React Testing Library (13), Playwright (browser E2E) |
+| Testing | Pytest (62 tests), Vitest + React Testing Library (13), Playwright (browser E2E) |
 | Delivery | Docker, Docker Compose, GitHub Actions |
 
 Repository layout:
@@ -261,7 +261,7 @@ flowchart LR
   Q[Question + investigation] --> RT{Context-dependent question?}
   RT -- yes --> QE[Expand with top hypothesis techniques]
   RT -- no --> QQ[Question as asked]
-  QE & QQ --> RET[Hybrid retrieval 0.8·cosine + 0.2·keyword<br/>flagged chunks ×0.5 · metadata filters]
+  QE & QQ --> RET[Hybrid retrieval: embedding cosine + saturated BM25<br/>flagged chunks ×0.5 · metadata filters]
   V --> RET
   I[(Investigation:<br/>events · anomalies · correlations · hypotheses · simulations)] --> CTX
   RET --> CTX[Labelled, quoted context blocks]
@@ -362,7 +362,7 @@ citation validation) · generic error responses without internals · non-root co
 ## Testing
 
 ```bash
-cd backend && pytest -q                 # 60 tests: auth, RBAC, ingestion, ML, engine, RAG, reports, API workflow
+cd backend && pytest -q                 # 62 tests: auth, RBAC, ingestion, ML, engine, RAG, reports, API workflow
 cd frontend && npm test                 # 13 Vitest + RTL tests: components, login, registration, dashboard, upload, filtering, investigation creation, API errors
 cd frontend && npx playwright test workflow   # browser E2E against running servers (register → … → PDF)
 ```
@@ -402,7 +402,8 @@ lowered confidence by 0.165 vs +0.004 for unrelated records (50/50 runs). Confid
 * Hypothesis templates cover ten patterns; activity outside them is not explained. Weights are hand-set.
 * Confidence values are ranking scores, not calibrated probabilities.
 * Associational evidence uses simple stratification; it is an observational association, never proof of causation.
-* The default hashing embedder is lexical; semantic retrieval needs `sentence-transformers`.
+* The default hashing embedder is lexical (retrieval relies mainly on BM25); semantic retrieval needs `sentence-transformers`.
+* In demo mode answers are composed by rules: they are focused on the question (concepts such as exfiltration, logons, privileges, lateral movement, execution, named users/hosts/IPs) but do not understand arbitrary phrasing; configure an LLM provider for free-form reasoning.
 * LLM answer quality was not evaluated (no API key was used during development); the demo composer is rule-based.
 * The Docker Compose stack was validated with `docker compose config` but could not be built or run on the
   development machine (Docker Engine unavailable); the PostgreSQL/pgvector path is exercised in CI.

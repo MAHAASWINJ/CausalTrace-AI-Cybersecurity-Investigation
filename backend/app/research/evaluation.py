@@ -356,9 +356,9 @@ def retrieval_eval(cases: list[dict], k: int = 3) -> dict:
     from langchain_text_splitters import RecursiveCharacterTextSplitter
 
     from app.core.config import get_settings
-    from app.rag.embeddings import HashingEmbedder, cosine, tokenize
+    from app.rag.embeddings import HashingEmbedder, cosine, keyword_tokens
     from app.services.knowledge_service import parse_front_matter
-    from app.services.rag_service import needs_context_expansion, rrf_merge
+    from app.services.rag_service import BM25_SATURATION, bm25_scores, needs_context_expansion, rrf_merge
 
     kb = get_settings().knowledge_dir
     splitter = RecursiveCharacterTextSplitter(chunk_size=900, chunk_overlap=120, separators=["\n## ", "\n### ", "\n\n", "\n", ". ", " "])
@@ -370,14 +370,15 @@ def retrieval_eval(cases: list[dict], k: int = 3) -> dict:
         meta, body = parse_front_matter(p.read_text(encoding="utf-8"))
         title = meta.get("title", p.stem)
         for c in splitter.split_text(body):
-            chunks.append((p.stem, title, c, emb.embed([f"{title}\n{c}"])[0]))
+            chunks.append((p.stem, title, c, emb.embed([f"{title}\n{c}"])[0], keyword_tokens(f"{title} {c}")))
 
     def search(q: str) -> list[str]:
-        qv, qt = emb.embed([q])[0], set(tokenize(q))
+        # identical scoring to the application's retrieve() with the hashing embedder (vector weight 0.3)
+        qv = emb.embed([q])[0]
+        bm = bm25_scores(keyword_tokens(q), [toks for *_, toks in chunks])
         scored = []
-        for stem, title, c, v in chunks:
-            kw = len(qt & set(tokenize(c + " " + title))) / len(qt) if qt else 0
-            scored.append((0.8 * cosine(qv, v) + 0.2 * kw, stem))
+        for (stem, _title, _c, v, _toks), b in zip(chunks, bm, strict=True):
+            scored.append((0.3 * max(0.0, cosine(qv, v)) + 0.7 * b / (b + BM25_SATURATION), stem))
         seen, out = set(), []
         for _, stem in sorted(scored, reverse=True):
             if stem not in seen:
@@ -409,7 +410,8 @@ def retrieval_eval(cases: list[dict], k: int = 3) -> dict:
     return {name: {"precision_at_3": round(statistics.mean(p for p, _ in r), 4) if r else None,
                    "mrr": round(statistics.mean(m for _, m in r), 4) if r else None, "n_queries": len(r)}
             for name, r in rows.items()} | {
-        "note": "Hashing (lexical) embedder over the sample knowledge base; relevance labels map each true "
+        "note": "Hybrid retrieval (0.3 x hashing-embedder cosine + 0.7 x saturated BM25, as in the application) "
+                "over the sample knowledge base; relevance labels map each true "
                 "hypothesis to its ATT&CK technique documents. Conventional = question only; evidence-aware = "
                 "question + techniques/title of the top reconstructed hypothesis."}
 

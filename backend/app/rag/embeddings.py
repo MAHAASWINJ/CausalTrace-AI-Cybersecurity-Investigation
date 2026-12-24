@@ -35,6 +35,24 @@ def tokenize(text: str) -> list[str]:
     return [t for t in _TOKEN.findall(text.lower()) if t not in STOP]
 
 
+_SUFFIXES = ("ations", "ation", "ions", "ion", "ings", "ing", "ers", "ed", "es", "ly", "s")
+KEYWORD_STOP = STOP | {"did", "has", "have", "had", "was", "were", "will", "would", "could", "about", "into", "out",
+                       "over", "there", "their", "they", "them", "then", "than", "also", "not", "no", "yes", "me",
+                       "my", "i", "you", "we", "our", "work", "works", "tell", "explain", "show", "give"}
+
+
+def stem(t: str) -> str:
+    """Very light suffix stripping so 'detection'/'detect', 'logons'/'logon' match (keyword scoring only)."""
+    for suf in _SUFFIXES:
+        if len(t) > len(suf) + 3 and t.endswith(suf):
+            return t[: -len(suf)]
+    return t
+
+
+def keyword_tokens(text: str) -> list[str]:
+    return [stem(t) for t in _TOKEN.findall(text.lower()) if t not in KEYWORD_STOP and len(t) > 1]
+
+
 class HashingEmbedder:
     def __init__(self, dim: int):
         self.dim = dim

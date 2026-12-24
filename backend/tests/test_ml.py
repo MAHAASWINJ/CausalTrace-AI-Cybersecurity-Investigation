@@ -57,7 +57,13 @@ def test_metrics_match_hand_computation():
     assert m["recall"] == pytest.approx(2 / 3)
     assert m["false_positive_rate"] == pytest.approx(1 / 3)
     assert m["roc_auc"] == pytest.approx(8 / 9)
+    assert m["accuracy"] == pytest.approx(4 / 6)
+    assert m["balanced_accuracy"] == pytest.approx((2 / 3 + 2 / 3) / 2)
     assert classification_metrics([0, 0], [0, 1])["roc_auc"] is None  # undefined without both classes
+    # A model that flags nothing looks accurate on imbalanced data; balanced accuracy exposes it.
+    lazy = classification_metrics([1] + [0] * 19, [0] * 20)
+    assert lazy["accuracy"] == pytest.approx(0.95)
+    assert lazy["balanced_accuracy"] == pytest.approx(0.5)
 
 
 def test_tampered_model_artifact_is_refused(tmp_path):
@@ -109,3 +115,30 @@ def test_config_comparison_does_not_change_active_model(client, analyst):
     assert len(out) == 2 and all(o["evaluation"]["n_samples"] > 0 for o in out)
     active_after = [m for m in client.get("/api/v1/anomaly/models", headers=analyst).json() if m["is_active"]]
     assert [m["id"] for m in active_after] == [m["id"] for m in active_before]
+
+
+def test_lanl_records_map_to_events_and_labels(tmp_path):
+    import io
+
+    import pandas as pd
+
+    from app.research.lanl import extract, label, to_events
+
+    lines = [
+        "604799,U1@DOM1,U1@DOM1,C1,C2,Kerberos,Network,LogOn,Success\n",  # before the window
+        "604800,U1@DOM1,U1@DOM1,C1,C2,Kerberos,Network,LogOn,Success\n",
+        "604801,C9$@DOM1,C9$@DOM1,C9,C9,?,?,TGS,Success\n",  # machine account: dropped
+        "691300,U1@DOM1,U1@DOM1,C7,C3,NTLM,Network,LogOn,Fail\n",
+        "691301,U1@DOM1,U1@DOM1,C7,C3,?,?,LogOff,Success\n",
+        "777600,U1@DOM1,U1@DOM1,C1,C2,Kerberos,Network,LogOn,Success\n",  # after the window
+    ]
+    redteam = {(691300, "U1@DOM1", "C7", "C3")}
+    out = tmp_path / "lanl.csv"
+    stats = extract(io.StringIO("".join(lines)), redteam, out)
+    assert stats["events_kept"] == 3
+    raw = pd.read_csv(out, dtype=str, keep_default_na=False)
+    raw["time"] = raw["time"].astype(int)
+    assert label(raw, redteam).tolist() == [False, True, False]
+    ev = to_events(raw)
+    assert ev["event_type"].tolist() == ["login_success", "login_failure", "logout"]
+    assert ev["user"].tolist() == ["U1"] * 3 and ev["device"].tolist() == ["C2", "C3", "C3"]

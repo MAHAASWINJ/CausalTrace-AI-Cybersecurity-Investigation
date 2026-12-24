@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session
 from app.core.config import get_settings
 from app.ml.anomaly_detector import AnomalyDetector, DetectorConfig, explanation_text, risk_level
 from app.ml.feature_extractor import events_to_frame, extract_features
-from app.ml.model_evaluation import classification_metrics
+from app.ml.model_evaluation import accuracy_from_confusion, classification_metrics
 from app.models import Anomaly, Dataset, ModelEvaluation, ModelVersion, SecurityEvent
 
 logger = logging.getLogger("causaltrace.anomaly")
@@ -66,7 +66,7 @@ def load_detector(mv: ModelVersion) -> AnomalyDetector:
     return AnomalyDetector.load(get_settings().model_dir / mv.artifact_path, mv.artifact_sha256)
 
 
-def detect(db: Session, dataset_id: int, model: ModelVersion) -> dict:
+def detect(db: Session, dataset_id: int, model: ModelVersion, *, explain: bool = True) -> dict:
     ds = db.get(Dataset, dataset_id)
     if ds is None:
         raise AnomalyServiceError("dataset not found")
@@ -77,10 +77,8 @@ def detect(db: Session, dataset_id: int, model: ModelVersion) -> dict:
     feats = extract_features(events_to_frame(events))
     res = det.score(feats)
     sev = {e.id: e.severity for e in events}
-    db.execute(delete(Anomaly).where(Anomaly.model_version_id == model.id,
-                                     Anomaly.event_id.in_([e.id for e in events])))
     order = sorted(range(len(res.event_ids)), key=lambda i: -res.raw[i])
-    explain_set = set(order[:MAX_EXPLAINED])
+    explain_set = set(order[:MAX_EXPLAINED]) if explain else set()
     now = datetime.now(UTC)
     rows = []
     n_anom = 0
@@ -96,6 +94,9 @@ def detect(db: Session, dataset_id: int, model: ModelVersion) -> dict:
             feature_contributions=contribs, explanation=explanation_text(contribs, is_a) if contribs else
             ("Flagged as anomalous." if is_a else "Within the learned normal range."), detected_at=now,
         ))
+    # Delete and insert only once the rows are ready so SQLite's write lock is held briefly.
+    db.execute(delete(Anomaly).where(Anomaly.model_version_id == model.id,
+                                     Anomaly.event_id.in_([e.id for e in events])))
     db.add_all(rows)
     db.commit()
     result = {"dataset_id": dataset_id, "model_version_id": model.id, "n_events": len(events), "n_anomalies": n_anom,
@@ -136,7 +137,7 @@ def compare_configs(db: Session, train_ids: list[int], eval_dataset_id: int, con
     active = db.scalar(select(ModelVersion).where(ModelVersion.is_active.is_(True)))
     for cfg in configs:
         mv = train(db, train_ids, cfg, name=f"iforest-{cfg.feature_set}", user_id=user_id, activate=False)
-        detect(db, eval_dataset_id, mv)
+        detect(db, eval_dataset_id, mv, explain=False)
         ev = db.scalar(select(ModelEvaluation).where(ModelEvaluation.model_version_id == mv.id)
                        .order_by(ModelEvaluation.id.desc()))
         out.append({"model_version_id": mv.id, "name": mv.name, "version": mv.version, "params": mv.params,
@@ -157,6 +158,7 @@ def serialize_model(mv: ModelVersion) -> dict:
 
 def serialize_evaluation(ev: ModelEvaluation) -> dict:
     return {"id": ev.id, "model_version_id": ev.model_version_id, "dataset_id": ev.dataset_id,
+            **accuracy_from_confusion(ev.confusion_matrix or {}),
             "precision": ev.precision, "recall": ev.recall, "f1": ev.f1, "roc_auc": ev.roc_auc, "pr_auc": ev.pr_auc,
             "false_positive_rate": ev.false_positive_rate, "confusion_matrix": ev.confusion_matrix,
             "n_samples": ev.n_samples, "n_positive": ev.n_positive, "notes": ev.notes,

@@ -1,0 +1,74 @@
+{
+  "dataset": "LANL Comprehensive Multi-Source Cyber-Security Events (auth.txt, redteam.txt)",
+  "setup": {
+    "train_day": 7,
+    "test_day": 8,
+    "users": "all red-team users + 5% hash sample",
+    "contamination": 0.05,
+    "feature_set": "full"
+  },
+  "counts": {
+    "train_events": 665796,
+    "train_attacks": 1,
+    "test_events": 680305,
+    "test_attacks": 261,
+    "users": 839,
+    "feature_seconds": 128.4
+  },
+  "isolation_forest": {
+    "precision": 0.0032818875288273906,
+    "recall": 0.9923371647509579,
+    "f1": 0.006542138698392251,
+    "false_positive_rate": 0.1156675156313415,
+    "accuracy": 0.8843739205209428,
+    "balanced_accuracy": 0.9383348245598082,
+    "confusion_matrix": {
+      "tn": 601385,
+      "fp": 78659,
+      "fn": 2,
+      "tp": 259
+    },
+    "n_samples": 680305,
+    "n_positive": 261,
+    "roc_auc": 0.9911,
+    "pr_auc": 0.0297,
+    "pr_auc_random": 0.000384,
+    "attacks_in_top_100": 0,
+    "attacks_in_top_1000": 17,
+    "attacks_in_top_10000": 236
+  },
+  "baselines": {
+    "user_device_rarity": {
+      "roc_auc": 0.9308,
+      "pr_auc": 0.024,
+      "pr_auc_random": 0.000384,
+      "attacks_in_top_100": 0,
+      "attacks_in_top_1000": 19,
+      "attacks_in_top_10000": 168
+    },
+    "user_ip_rarity": {
+      "roc_auc": 0.9828,
+      "pr_auc": 0.0134,
+      "pr_auc_random": 0.000384,
+      "attacks_in_top_100": 3,
+      "attacks_in_top_1000": 15,
+      "attacks_in_top_10000": 149
+    },
+    "user_unique_devices_24h": {
+      "roc_auc": 0.5835,
+      "pr_auc": 0.0005,
+      "pr_auc_random": 0.000384,
+      "attacks_in_top_100": 0,
+      "attacks_in_top_1000": 1,
+      "attacks_in_top_10000": 5
+    },
+    "random": {
+      "roc_auc": 0.5063,
+      "pr_auc": 0.0004,
+      "pr_auc_random": 0.000384,
+      "attacks_in_top_100": 0,
+      "attacks_in_top_1000": 0,
+      "attacks_in_top_10000": 4
+    }
+  }
+}

@@ -50,7 +50,7 @@ Innovation hypotheses and their measured status are in [docs/research](docs/rese
 | Executive dashboard | Events, anomalies, critical alerts, active investigations, critical incidents, correlations, trends, risk, suspicious IPs, confidence and evidence-level distributions — all from the API |
 | Data ingestion | CSV / JSON / JSONL upload with field aliasing (incl. Windows event IDs), validation report, duplicate detection, timestamp-quality grading, synthetic scenario generator |
 | Event explorer | Search, filters, sorting, pagination, detail drawer with normalized entities, model explanation and verbatim original record |
-| Anomaly detection | Train/activate model versions, detection (sync or background job), occlusion-based feature attributions, evaluation (precision, recall, F1, ROC-AUC, PR-AUC, FPR, confusion matrix), configuration comparison |
+| Anomaly detection | Train/activate model versions, detection (sync or background job), occlusion-based feature attributions, evaluation (accuracy, balanced accuracy, precision, recall, F1, ROC-AUC, PR-AUC, FPR, confusion matrix), configuration comparison |
 | Investigation workspace | Create from selected events, related-evidence expansion, reconstruction, status/priority/notes, evidence table |
 | Temporal evidence graph | React Flow graph with time-ordered event lane and entity lanes, search, type and evidence-level filters, confidence threshold, node/edge inspection with provenance |
 | Hypothesis explorer | Ranked malicious and benign hypotheses, score decomposition, stages, supporting / contradicting / missing evidence, graded stage transitions, ATT&CK techniques, reasoning trace, analyst assessment, side-by-side comparison |
@@ -403,6 +403,28 @@ Top-1 hypothesis accuracy 1.00 vs 0.55 for a pattern-count baseline; removing th
 lowered confidence by 0.165 vs +0.004 for unrelated records (50/50 runs). Confidence is **not** well calibrated
 (ECE 0.18). These results are on synthetic data written by the same authors as the templates.
 
+### Real data: LANL authentication logs
+
+The anomaly detector was also run on real enterprise logs: the LANL *Comprehensive, Multi-Source Cyber-Security
+Events* data set (Kent 2015, CC0), whose 749 red-team compromise events serve as ground truth. Setup: authentication
+events of user accounts on days 7–8 (38.8 M events), keeping all 104 red-team users plus a 5 % hash sample of other
+users (1.35 M events, 839 users); trained on day 7, tested on day 8 (680,305 events, 261 labelled attacks; 262 of the
+274 red-team records in the window matched an authentication event). Default model (`full` features, contamination
+0.05). Steps to reproduce are in [`backend/app/research/lanl.py`](backend/app/research/lanl.py); raw numbers in
+[docs/research/results/lanl_auth_days7-8.json](docs/research/results/lanl_auth_days7-8.json).
+
+| Day 8 | ROC-AUC | PR-AUC | Attacks in top 1,000 / 10,000 | Recall | Precision | False-positive rate |
+|---|---|---|---|---|---|---|
+| **Isolation Forest (full)** | **0.991** | **0.030** | 17 / 236 | 0.992 | 0.003 | 11.6 % |
+| Rare user→computer pairing only | 0.931 | 0.024 | 19 / 168 | – | – | – |
+| Rare user→source-computer pairing only | 0.983 | 0.013 | 15 / 149 | – | – | – |
+| Random ranking | 0.506 | 0.0004 | 0 / 4 | – | – | – |
+
+The model ranks red-team logons far above normal activity (90 % of them fall in the top 1.5 % of events) but, at
+the default threshold, flags 78,659 benign events alongside 259 attacks: precision is 0.3 %, far too many alerts
+for an analyst to triage. Attacks are 0.04 % of events, so accuracy (88 %) says little; balanced accuracy is 0.94.
+The sample over-represents red-team users relative to the full network, so precision on unsampled data would be lower.
+
 ## Screenshots
 
 | | |
@@ -416,7 +438,8 @@ lowered confidence by 0.165 vs +0.004 for unrelated records (50/50 runs). Confid
 
 ## Limitations
 
-* Evaluated only on project-generated synthetic data; templates and generator share authors (circularity).
+* Correlation and hypothesis results are on project-generated synthetic data; templates and generator share authors
+  (circularity). Only the anomaly detector has been evaluated on real logs (LANL), where alert precision is very low.
 * Hypothesis templates cover ten patterns; activity outside them is not explained. Weights are hand-set.
 * Confidence values are ranking scores, not calibrated probabilities.
 * Associational evidence uses simple stratification; it is an observational association, never proof of causation.
@@ -429,7 +452,7 @@ lowered confidence by 0.165 vs +0.004 for unrelated records (50/50 runs). Confid
 
 ## Future scope
 
-Public datasets (LANL, DARPA OpTC) and harder scenarios · learned weights and calibrated confidence · additional
+Hypothesis evaluation on public datasets (DARPA OpTC, LANL) · lower-false-positive detection on LANL · learned weights and calibrated confidence · additional
 templates (insider threat, cloud control-plane abuse, ransomware) · streaming ingestion · distributed job queue ·
 analyst feedback loop from hypothesis assessments · LLM grounding evaluation · systematic prior-art search.
 

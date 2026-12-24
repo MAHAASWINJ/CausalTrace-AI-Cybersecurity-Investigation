@@ -101,6 +101,8 @@ export interface Evaluation {
   id: number;
   model_version_id: number;
   dataset_id: number | null;
+  accuracy: number;
+  balanced_accuracy: number;
   precision: number;
   recall: number;
   f1: number;

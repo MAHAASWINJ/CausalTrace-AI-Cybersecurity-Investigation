@@ -10,6 +10,7 @@ import { useApi, useCurrentInvestigation } from "@/lib/hooks";
 import type { Investigation } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { Badge } from "../ui/primitives";
+import { ErrorBoundary } from "./ErrorBoundary";
 
 interface Item { to: string; label: string; icon: ReactNode; inv?: boolean; admin?: boolean }
 
@@ -121,7 +122,7 @@ export function AppShell() {
           </div>
         </header>
         <main className="min-w-0 flex-1 px-6 py-6">
-          <Outlet />
+          <ErrorBoundary resetKey={loc.pathname}><Outlet /></ErrorBoundary>
         </main>
       </div>
     </div>

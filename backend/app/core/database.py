@@ -57,12 +57,16 @@ class Base(DeclarativeBase):
 
 def _make_engine(url: str) -> Engine:
     if url.startswith("sqlite"):
-        eng = create_engine(url, connect_args={"check_same_thread": False}, future=True)
+        eng = create_engine(url, connect_args={"check_same_thread": False, "timeout": 30}, future=True)
 
         @event.listens_for(eng, "connect")
         def _fk_on(dbapi_conn, _):  # enforce foreign keys in SQLite
             cur = dbapi_conn.cursor()
             cur.execute("PRAGMA foreign_keys=ON")
+            # Wait for a concurrent writer instead of failing with "database is locked".
+            cur.execute("PRAGMA busy_timeout=30000")
+            if ":memory:" not in url:
+                cur.execute("PRAGMA journal_mode=WAL")
             cur.close()
 
         return eng

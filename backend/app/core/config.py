@@ -85,6 +85,15 @@ class Settings(BaseSettings):
         p = Path(v)
         return p if p.is_absolute() else (PROJECT_ROOT / p).resolve()
 
+    @field_validator("database_url", mode="after")
+    @classmethod
+    def _resolve_sqlite(cls, v: str) -> str:
+        # make relative SQLite paths independent of the working directory
+        prefix = "sqlite:///"
+        if v.startswith(prefix) and not v.startswith(prefix + "/") and ":" not in v[len(prefix):len(prefix) + 3]:
+            return prefix + (PROJECT_ROOT / v[len(prefix):]).resolve().as_posix()
+        return v
+
     @model_validator(mode="after")
     def _check_secret(self) -> "Settings":
         if not self.secret_key:

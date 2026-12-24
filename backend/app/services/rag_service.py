@@ -134,7 +134,16 @@ def investigation_context(db: Session, inv: Investigation, question: str) -> dic
     hyps = list(db.scalars(select(Hypothesis).where(Hypothesis.investigation_id == inv.id)
                            .order_by(Hypothesis.rank).limit(5)))
     wanted: dict[int, float] = {}
-    for h in hyps[:3]:
+    for rank, h in enumerate(hyps[:3]):
+        # one representative (highest-weight) record per stage first, so observations cover the
+        # whole reconstructed sequence rather than repeating the largest stage
+        by_stage: dict[str, list] = {}
+        for ev in sorted((x for x in h.evidence if x.role == "supporting"), key=lambda x: -x.weight):
+            by_stage.setdefault(ev.stage or "", []).append(ev)
+        order = list(h.stage_assignments or {})
+        reps = [by_stage[s][0] for s in order if s in by_stage] + [v[0] for s, v in by_stage.items() if s not in order]
+        for i, ev in enumerate(reps):
+            wanted[ev.event_id] = max(wanted.get(ev.event_id, 0), 3.0 - rank - i * 0.01)
         for ev in sorted(h.evidence, key=lambda x: -x.weight)[:12]:
             wanted[ev.event_id] = max(wanted.get(ev.event_id, 0), ev.weight)
     for ip in IP_RX.findall(question):
@@ -195,6 +204,13 @@ def _event_line(e: SecurityEvent, a, r) -> str:
     return f"{ts} {e.event_type} ({e.source}) {who}{extra}{rel} [E{e.id}]"
 
 
+def _sentences(text: str) -> list[str]:
+    """Plain-text sentences of a chunk: markdown headings removed, whitespace collapsed."""
+    body = " ".join(line.strip() for line in text.splitlines() if line.strip() and not line.lstrip().startswith("#"))
+    body = re.sub(r"\s+", " ", body).strip()
+    return [s.strip() for s in re.split(r"(?<=[.!?])\s", body) if len(s.strip()) > 3]
+
+
 def compose_demo_answer(question: str, hits: list[Hit], ctx: dict[str, Any] | None) -> str:
     intents = _intent(question)
     out: list[str] = ["> **Demo mode — deterministic summary.** Composed from retrieved records by fixed rules; "
@@ -249,7 +265,7 @@ def compose_demo_answer(question: str, hits: list[Hit], ctx: dict[str, Any] | No
     if hits:
         out.append("### Relevant knowledge")
         for i, h in enumerate(hits[:4], start=1):
-            first = re.split(r"(?<=[.!?])\s", h.content.strip())[0][:300]
+            first = _sentences(h.content)[0][:300] if _sentences(h.content) else ""
             flag = " _(source contains instruction-like text; treated as data)_" if h.injection_reasons else ""
             out.append(f"- {h.title}{' — ' + h.section if h.section else ''}: {first} [D{i}]{flag}")
         out.append("")
@@ -259,7 +275,7 @@ def compose_demo_answer(question: str, hits: list[Hit], ctx: dict[str, Any] | No
         recs += [f"{r} [H{top.rank}]" for r in RECOMMENDATIONS.get(top.template_key, [])]
         recs += [f"Collect: {m['hint']} [H{top.rank}]" for m in top.missing_evidence[:2]]
     for i, h in enumerate(hits[:4], start=1):
-        for sent in re.split(r"(?<=[.!?])\s", h.content):
+        for sent in _sentences(h.content):
             if re.search(r"\b(should|recommend|must|contain|isolate|reset|revoke|block)\b", sent, re.I) and len(sent) < 240:
                 recs.append(sent.strip() + f" [D{i}]")
                 break

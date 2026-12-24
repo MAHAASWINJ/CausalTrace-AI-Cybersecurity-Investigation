@@ -29,7 +29,9 @@ class RegisterRequest(BaseModel):
 
 
 class LoginRequest(BaseModel):
-    email: EmailStr
+    # Deliberately looser than registration: an existing account must never be locked out
+    # because a deliverability rule changed. Lookup is an exact, parameterised match.
+    email: str = Field(min_length=3, max_length=255, pattern=r"^[^@\s]+@[^@\s]+$")
     password: str = Field(min_length=1, max_length=128)
 
 

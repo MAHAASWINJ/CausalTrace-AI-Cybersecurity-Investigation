@@ -43,6 +43,11 @@ async def lifespan(_: FastAPI):
         from app.core.database import Base
 
         Base.metadata.create_all(engine)
+        with engine.begin() as conn:  # mirrors migration 0002 for development databases created earlier
+            for name in ("ix_security_events_user_name", "ix_security_events_src_ip", "ix_security_events_device"):
+                conn.execute(text(f"DROP INDEX IF EXISTS {name}"))
+            conn.execute(text("CREATE INDEX IF NOT EXISTS ix_security_events_duplicate_of ON security_events (duplicate_of)"))
+            conn.execute(text("CREATE INDEX IF NOT EXISTS ix_evidence_nodes_event_id ON evidence_nodes (event_id)"))
     with SessionLocal() as db:
         ensure_roles(db)
     logger.info("CausalTrace started env=%s db=%s cache=%s llm=%s", settings.app_env, engine.dialect.name,

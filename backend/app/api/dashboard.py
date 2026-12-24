@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections import Counter, defaultdict
+from collections import Counter
 
 from fastapi import APIRouter, Depends
 from sqlalchemy import func, select
@@ -23,6 +23,13 @@ from app.services.evidence_service import active_model
 router = APIRouter(prefix="/dashboard", tags=["dashboard"])
 
 
+def _hour_bucket(db: Session, column):
+    """``YYYY-MM-DD HH:00`` (UTC) label computed by the database."""
+    if db.get_bind().dialect.name == "postgresql":
+        return func.to_char(func.date_trunc("hour", func.timezone("UTC", column)), 'YYYY-MM-DD HH24:"00"')
+    return func.strftime("%Y-%m-%d %H:00", column)
+
+
 @router.get("/summary")
 def summary(dataset_id: int | None = None, _: User = Depends(require_viewer), db: Session = Depends(get_db)) -> dict:
     ev_filter = [SecurityEvent.dataset_id == dataset_id] if dataset_id else []
@@ -32,26 +39,25 @@ def summary(dataset_id: int | None = None, _: User = Depends(require_viewer), db
     risk: dict[str, int] = {}
     top_ips: list[dict] = []
     trend_anom: dict[str, int] = {}
+    hour = _hour_bucket(db, SecurityEvent.timestamp)
     if model:
-        base = (select(Anomaly, SecurityEvent).join(SecurityEvent, SecurityEvent.id == Anomaly.event_id)
+        # Aggregate in the database: loading every anomaly row with its event was the slowest part of this page.
+        anom = (select(Anomaly.risk_level, func.count()).join(SecurityEvent, SecurityEvent.id == Anomaly.event_id)
                 .where(Anomaly.model_version_id == model.id, Anomaly.is_anomaly.is_(True), *ev_filter))
-        rows = db.execute(base).all()
-        n_anom = len(rows)
-        risk = dict(Counter(a.risk_level for a, _ in rows))
+        risk = dict(db.execute(anom.group_by(Anomaly.risk_level)).all())
+        n_anom = sum(risk.values())
         critical = risk.get("critical", 0)
-        ips: dict[str, dict] = defaultdict(lambda: {"count": 0, "max_score": 0.0})
-        for a, e in rows:
-            if e.src_ip:
-                ips[e.src_ip]["count"] += 1
-                ips[e.src_ip]["max_score"] = max(ips[e.src_ip]["max_score"], a.score)
-            if e.timestamp:
-                k = e.timestamp.strftime("%Y-%m-%d %H:00")
-                trend_anom[k] = trend_anom.get(k, 0) + 1
-        top_ips = sorted(({"ip": k, **v} for k, v in ips.items()), key=lambda x: (-x["count"], -x["max_score"]))[:8]
+        joined = (select().select_from(Anomaly).join(SecurityEvent, SecurityEvent.id == Anomaly.event_id)
+                  .where(Anomaly.model_version_id == model.id, Anomaly.is_anomaly.is_(True), *ev_filter))
+        ip_rows = db.execute(joined.add_columns(SecurityEvent.src_ip, func.count(), func.max(Anomaly.score))
+                             .where(SecurityEvent.src_ip.is_not(None)).group_by(SecurityEvent.src_ip)
+                             .order_by(func.count().desc(), func.max(Anomaly.score).desc()).limit(8)).all()
+        top_ips = [{"ip": ip, "count": n, "max_score": mx} for ip, n, mx in ip_rows]
+        trend_anom = dict(db.execute(joined.add_columns(hour, func.count())
+                                     .where(SecurityEvent.timestamp.is_not(None)).group_by(hour)).all())
     # hourly event trend
-    trend: dict[str, int] = defaultdict(int)
-    for (ts,) in db.execute(select(SecurityEvent.timestamp).where(*ev_filter, SecurityEvent.timestamp.is_not(None))):
-        trend[ts.strftime("%Y-%m-%d %H:00")] += 1
+    trend = dict(db.execute(select(hour, func.count()).where(*ev_filter, SecurityEvent.timestamp.is_not(None))
+                            .group_by(hour)).all())
     trend_series = [{"hour": h, "events": trend[h], "anomalies": trend_anom.get(h, 0)} for h in sorted(trend)]
     by_type = dict(db.execute(select(SecurityEvent.event_type, func.count()).where(*ev_filter)
                               .group_by(SecurityEvent.event_type)).all())

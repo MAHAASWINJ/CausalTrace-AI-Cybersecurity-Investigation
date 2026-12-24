@@ -156,18 +156,26 @@ describe("Dashboard", () => {
 describe("Event upload", () => {
   it("uploads a file and shows the ingestion report", async () => {
     signedIn();
-    post.mockResolvedValueOnce({ data: { dataset: { id: 9, name: "vpn logs" }, report: { accepted: 10, rejected: 1, duplicates: 2, warnings: 0, errors: ["row 3: no entity"], timestamp_quality: { exact: 10 }, event_types: { login_failure: 10 } } } });
+    const report = { accepted: 10, rejected: 1, duplicates: 2, warnings: 0, errors: ["row 3: no entity"], timestamp_quality: { exact: 10 }, event_types: { login_failure: 10 } };
+    post.mockResolvedValueOnce({ data: { dataset: { id: 9, name: "vpn logs", status: "processing" }, job_id: 5 } });
+    get.mockImplementation((url: string) => {
+      if (url === "/auth/me") return Promise.resolve({ data: user });
+      if (url === "/datasets/jobs/5") return Promise.resolve({ data: { status: "completed", error: null, progress: null, report, dataset: { id: 9 } } });
+      return Promise.resolve({ data: [] });
+    });
     renderWithProviders(<IngestionPage />);
     await screen.findByText("Upload security events");
     const file = new File(["timestamp,event_type,user\n"], "vpn.csv", { type: "text/csv" });
     await userEvent.upload(screen.getByTestId("file-input"), file);
     expect(screen.getByLabelText("Dataset name")).toHaveValue("vpn");
     await userEvent.click(screen.getByRole("button", { name: /Upload & ingest/ }));
-    const report = await screen.findByTestId("ingest-report");
-    expect(within(report).getByText("row 3: no entity")).toBeInTheDocument();
+    const shown = await screen.findByTestId("ingest-report", {}, { timeout: 3000 });
+    expect(within(shown).getByText("row 3: no entity")).toBeInTheDocument();
     const [url, body] = post.mock.calls[0];
     expect(url).toBe("/datasets/upload");
     expect((body as FormData).get("file")).toBeInstanceOf(File);
+    expect((body as FormData).get("background")).toBe("true");
+    expect(get).toHaveBeenCalledWith("/datasets/jobs/5");
     expect(toast.success).toHaveBeenCalled();
   });
 

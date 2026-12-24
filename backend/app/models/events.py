@@ -76,11 +76,11 @@ class SecurityEvent(Base):
     source_host: Mapped[str | None] = mapped_column(String(128))
     event_type: Mapped[str] = mapped_column(String(48), index=True, nullable=False)
     severity: Mapped[str] = mapped_column(String(10), index=True, default="info")
-    user_name: Mapped[str | None] = mapped_column(String(128), index=True)
-    src_ip: Mapped[str | None] = mapped_column(String(45), index=True)
+    user_name: Mapped[str | None] = mapped_column(String(128))  # indexed by ix_events_user_ts
+    src_ip: Mapped[str | None] = mapped_column(String(45))  # indexed by ix_events_srcip_ts
     dst_ip: Mapped[str | None] = mapped_column(String(45), index=True)
     dst_port: Mapped[int | None] = mapped_column(Integer)
-    device: Mapped[str | None] = mapped_column(String(128), index=True)
+    device: Mapped[str | None] = mapped_column(String(128))  # indexed by ix_events_device_ts
     process: Mapped[str | None] = mapped_column(String(255))
     parent_process: Mapped[str | None] = mapped_column(String(255))
     file_path: Mapped[str | None] = mapped_column(String(512))
@@ -93,7 +93,8 @@ class SecurityEvent(Base):
     raw: Mapped[dict] = mapped_column(JSONType, default=dict)
     content_hash: Mapped[str] = mapped_column(String(64), index=True, nullable=False)
     is_duplicate: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
-    duplicate_of: Mapped[int | None] = mapped_column(ForeignKey("security_events.id", ondelete="SET NULL"))
+    # Indexed so deleting events does not scan the whole table for rows that point at them.
+    duplicate_of: Mapped[int | None] = mapped_column(ForeignKey("security_events.id", ondelete="SET NULL"), index=True)
     gt_malicious: Mapped[bool | None] = mapped_column(Boolean)
     gt_incident: Mapped[str | None] = mapped_column(String(64))
     gt_stage: Mapped[str | None] = mapped_column(String(64))

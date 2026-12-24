@@ -72,7 +72,7 @@ class EvidenceNode(TimestampMixin, Base):
     node_key: Mapped[str] = mapped_column(String(600), nullable=False)
     node_type: Mapped[str] = mapped_column(String(24), nullable=False)
     label: Mapped[str] = mapped_column(String(255), nullable=False)
-    event_id: Mapped[int | None] = mapped_column(ForeignKey("security_events.id", ondelete="CASCADE"))
+    event_id: Mapped[int | None] = mapped_column(ForeignKey("security_events.id", ondelete="CASCADE"), index=True)
     attributes: Mapped[dict] = mapped_column(JSONType, default=dict)
     first_seen: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     last_seen: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

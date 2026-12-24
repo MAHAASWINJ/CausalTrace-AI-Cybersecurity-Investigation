@@ -110,3 +110,21 @@ def test_event_search_filter_sort_paginate(client, analyst):
     assert r.status_code == 200 and r.json()["total"] == 0
     facets = client.get(f"/api/v1/events/facets?dataset_id={did}", headers=analyst).json()
     assert sum(facets["event_type"].values()) == total
+
+
+def test_background_upload_reports_progress_and_report(client, analyst):
+    rows = ["timestamp,event_type,user,src_ip,device"] + [
+        f"2026-11-0{1 + i % 3}T10:{i % 60:02d}:00Z,login_success,user{i % 7},10.0.0.{i % 200},ws-{i % 5}" for i in range(450)
+    ]
+    r = client.post("/api/v1/datasets/upload", headers=analyst,
+                    files={"file": ("bg.csv", io.BytesIO("\n".join(rows).encode()), "text/csv")},
+                    data={"name": "bg", "background": "true"})
+    assert r.status_code == 201, r.text
+    body = r.json()
+    assert body["dataset"]["status"] == "processing" and body["job_id"]
+    # TestClient runs background tasks before returning, so the job has finished here.
+    job = client.get(f"/api/v1/datasets/jobs/{body['job_id']}", headers=analyst).json()
+    assert job["status"] == "completed", job
+    assert job["report"]["accepted"] == 450 and job["dataset"]["record_count"] == 450
+    assert job["dataset"]["status"] == "completed"
+    assert client.get("/api/v1/datasets/jobs/999999", headers=analyst).status_code == 404

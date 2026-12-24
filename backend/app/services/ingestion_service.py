@@ -13,8 +13,10 @@ import json
 import logging
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from collections.abc import Callable
 from typing import Any
 
+from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
@@ -25,6 +27,15 @@ from app.services.preprocessing_service import RecordRejected, normalize_record
 logger = logging.getLogger("causaltrace.ingestion")
 
 MAX_ERRORS_STORED = 100
+BATCH = 2000
+# Core tables skip per-row ORM bookkeeping for bulk inserts.
+_EVENTS = SecurityEvent.__table__
+_ENTITIES = ExtractedEntity.__table__
+_EVENT_FIELDS = (
+    "event_uid", "timestamp", "timestamp_raw", "timestamp_quality", "source", "source_host", "event_type", "severity",
+    "user_name", "src_ip", "dst_ip", "dst_port", "device", "process", "parent_process", "file_path", "resource",
+    "action", "outcome", "session_id", "bytes_out", "message", "content_hash", "gt_malicious", "gt_incident", "gt_stage",
+)
 
 
 class IngestionError(ValueError):
@@ -101,17 +112,29 @@ def _parse_json(text: str) -> list[dict[str, Any]]:
     return rows
 
 
-def ingest_records(db: Session, dataset: Dataset, records: list[dict[str, Any]]) -> IngestionReport:
+# Live progress of background ingestion jobs, keyed by job id. Kept in memory because the ingesting
+# transaction holds SQLite's write lock until it commits; single-process deployments only.
+INGEST_PROGRESS: dict[int, dict[str, Any]] = {}
+
+Progress = Callable[[str, int, int], None]
+
+
+def ingest_records(db: Session, dataset: Dataset, records: list[dict[str, Any]],
+                   progress: Progress | None = None) -> IngestionReport:
+    report_progress = progress or (lambda phase, done, total: None)
     settings = get_settings()
     if len(records) > settings.max_events_per_upload:
         raise IngestionError(f"Too many records ({len(records)}); limit is {settings.max_events_per_upload}")
     report = IngestionReport(dataset_id=dataset.id)
     now = datetime.now(UTC)
-    seen_hashes: dict[str, SecurityEvent] = {}
-    pending: list[tuple[SecurityEvent, Any]] = []
+    seen_hashes: dict[str, int] = {}  # content hash -> index of its first occurrence in ``rows``
+    rows: list[dict[str, Any]] = []
+    first_of: list[int | None] = []
     has_gt = False
 
     for i, rec in enumerate(records, start=1):
+        if i % BATCH == 0:
+            report_progress("validating", i, len(records))
         try:
             nr = normalize_record(rec, i, now)
         except RecordRejected as exc:
@@ -124,70 +147,56 @@ def ingest_records(db: Session, dataset: Dataset, records: list[dict[str, Any]])
             report.warnings += len(nr.warnings)
             if len(report.errors) < MAX_ERRORS_STORED:
                 report.errors.extend(f"row {i}: {w}" for w in nr.warnings[:2])
-        ev = SecurityEvent(
-            dataset_id=dataset.id,
-            event_uid=f["event_uid"],
-            timestamp=f["timestamp"],
-            timestamp_raw=f["timestamp_raw"],
-            timestamp_quality=f["timestamp_quality"],
-            source=f["source"],
-            source_host=f["source_host"],
-            event_type=f["event_type"],
-            severity=f["severity"],
-            user_name=f["user_name"],
-            src_ip=f["src_ip"],
-            dst_ip=f["dst_ip"],
-            dst_port=f["dst_port"],
-            device=f["device"],
-            process=f["process"],
-            parent_process=f["parent_process"],
-            file_path=f["file_path"],
-            resource=f["resource"],
-            action=f["action"],
-            outcome=f["outcome"],
-            session_id=f["session_id"],
-            bytes_out=f["bytes_out"],
-            message=f["message"],
-            raw={"original": nr.raw, "transformations": nr.transformations, "warnings": nr.warnings, "row": i},
-            content_hash=f["content_hash"],
-            gt_malicious=f["gt_malicious"],
-            gt_incident=f["gt_incident"],
-            gt_stage=f["gt_stage"],
-            ingested_at=now,
-        )
+        row = {k: f[k] for k in _EVENT_FIELDS}
+        row.update(dataset_id=dataset.id, ingested_at=now, is_duplicate=False, duplicate_of=None,
+                   raw={"original": nr.raw, "transformations": nr.transformations, "warnings": nr.warnings, "row": i})
         has_gt = has_gt or f["gt_malicious"] is not None
-        first = seen_hashes.get(ev.content_hash)
+        first = seen_hashes.get(row["content_hash"])
         if first is not None:
-            ev.is_duplicate = True
+            row["is_duplicate"] = True
             report.duplicates += 1
         else:
-            seen_hashes[ev.content_hash] = ev
-        pending.append((ev, first))
+            seen_hashes[row["content_hash"]] = len(rows)
+        rows.append(row)
+        first_of.append(first)
         report.accepted += 1
-        report.timestamp_quality[ev.timestamp_quality] = report.timestamp_quality.get(ev.timestamp_quality, 0) + 1
-        report.event_types[ev.event_type] = report.event_types.get(ev.event_type, 0) + 1
+        report.timestamp_quality[row["timestamp_quality"]] = report.timestamp_quality.get(row["timestamp_quality"], 0) + 1
+        report.event_types[row["event_type"]] = report.event_types.get(row["event_type"], 0) + 1
 
-    batch = 1000
-    for start in range(0, len(pending), batch):
-        chunk = pending[start : start + batch]
-        db.add_all([ev for ev, _ in chunk])
-        db.flush()
-        for ev, first in chunk:
-            if first is not None:
-                ev.duplicate_of = first.id
-            for ent in extract_entities(
-                user=ev.user_name, src_ip=ev.src_ip, dst_ip=ev.dst_ip, device=ev.device, process=ev.process,
-                parent_process=ev.parent_process, file_path=ev.file_path, resource=ev.resource, session_id=ev.session_id,
-            ):
-                original = _original_entity_value(ev, ent.entity_type, ent.role)
-                db.add(ExtractedEntity(
-                    event_id=ev.id, entity_type=ent.entity_type, value=ent.value,
-                    raw_value=original or ent.raw_value, role=ent.role,
-                    match_confidence=ent.match_confidence if original in (None, ent.raw_value) else min(ent.match_confidence, 0.9),
-                    normalization=ent.normalization if original in (None, ent.raw_value) else "normalized_at_ingest",
-                ))
-        db.flush()
+    # One executemany per batch instead of one INSERT per event. The dataset is new and written in this
+    # transaction only, so its ids in ascending order follow the insertion order of ``rows``.
+    for start in range(0, len(rows), BATCH):
+        report_progress("saving", start, len(rows))
+        db.execute(_EVENTS.insert(), rows[start : start + BATCH])
+    ids = list(db.scalars(select(SecurityEvent.id).where(SecurityEvent.dataset_id == dataset.id)
+                          .order_by(SecurityEvent.id)))
+    dup_links = [{"id": ids[n], "duplicate_of": ids[first]} for n, first in enumerate(first_of) if first is not None]
+    for start in range(0, len(dup_links), BATCH):
+        db.execute(update(SecurityEvent), dup_links[start : start + BATCH])
+    entities: list[dict[str, Any]] = []
+    for n, (event_id, row) in enumerate(zip(ids, rows, strict=True)):
+        if n % BATCH == 0:
+            report_progress("entities", n, len(rows))
+        for ent in extract_entities(
+            user=row["user_name"], src_ip=row["src_ip"], dst_ip=row["dst_ip"], device=row["device"],
+            process=row["process"], parent_process=row["parent_process"], file_path=row["file_path"],
+            resource=row["resource"], session_id=row["session_id"],
+        ):
+            original = _original_entity_value(row["raw"], ent.entity_type, ent.role)
+            unchanged = original in (None, ent.raw_value)
+            entities.append({
+                "event_id": event_id, "entity_type": ent.entity_type, "value": ent.value,
+                "raw_value": original or ent.raw_value, "role": ent.role,
+                "match_confidence": ent.match_confidence if unchanged else min(ent.match_confidence, 0.9),
+                "normalization": ent.normalization if unchanged else "normalized_at_ingest",
+            })
+        if len(entities) >= BATCH:
+            db.execute(_ENTITIES.insert(), entities)
+            entities = []
+    if entities:
+        db.execute(_ENTITIES.insert(), entities)
 
+    report_progress("finishing", len(rows), len(rows))
     dataset.record_count = report.accepted
     dataset.rejected_count = report.rejected
     dataset.duplicate_count = report.duplicates
@@ -206,11 +215,11 @@ _ROLE_TO_RAW_KEYS = {
 }
 
 
-def _original_entity_value(ev: SecurityEvent, etype: str, role: str) -> str | None:
+def _original_entity_value(raw: dict[str, Any] | None, etype: str, role: str) -> str | None:
     keys = _ROLE_TO_RAW_KEYS.get((etype, role))
     if not keys:
         return None
-    original = (ev.raw or {}).get("original", {})
+    original = (raw or {}).get("original", {})
     lower = {str(k).lower(): v for k, v in original.items()}
     for k in keys:
         if lower.get(k):
@@ -218,9 +227,10 @@ def _original_entity_value(ev: SecurityEvent, etype: str, role: str) -> str | No
     return None
 
 
-def create_dataset_from_upload(
+def prepare_upload(
     db: Session, *, name: str, description: str, filename: str, content: bytes, user_id: int | None
-) -> tuple[Dataset, IngestionReport]:
+) -> tuple[Dataset, list[dict[str, Any]]]:
+    """Parse the payload and create its dataset row (status ``processing``); records are not stored yet."""
     records = parse_payload(content, filename)
     if not records:
         raise IngestionError("File contains no records")
@@ -235,9 +245,45 @@ def create_dataset_from_upload(
     )
     db.add(ds)
     db.flush()
+    return ds, records
+
+
+def create_dataset_from_upload(
+    db: Session, *, name: str, description: str, filename: str, content: bytes, user_id: int | None
+) -> tuple[Dataset, IngestionReport]:
+    ds, records = prepare_upload(db, name=name, description=description, filename=filename, content=content,
+                                 user_id=user_id)
     try:
         report = ingest_records(db, ds, records)
     except Exception:
         db.rollback()
         raise
     return ds, report
+
+
+def run_ingest_job(job_id: int, dataset_id: int, records: list[dict[str, Any]]) -> None:
+    """Background ingestion of an already-parsed upload; progress is published in ``INGEST_PROGRESS``."""
+    from app.core.database import session_scope
+    from app.models import AnalysisJob
+
+    def progress(phase: str, done: int, total: int) -> None:
+        INGEST_PROGRESS[job_id] = {"phase": phase, "done": done, "total": total}
+
+    progress("validating", 0, len(records))
+    with session_scope() as db:
+        job = db.get(AnalysisJob, job_id)
+        job.status, job.started_at = "running", datetime.now(UTC)
+        db.commit()
+        try:
+            report = ingest_records(db, db.get(Dataset, dataset_id), records, progress)
+            job = db.get(AnalysisJob, job_id)
+            job.status, job.result = "completed", {"report": report.__dict__}
+        except Exception as exc:  # recorded on the job and the dataset for the client
+            db.rollback()
+            logger.exception("ingestion job %s failed", job_id)
+            job, ds = db.get(AnalysisJob, job_id), db.get(Dataset, dataset_id)
+            job.status, job.error = "failed", str(exc)[:2000]
+            if ds is not None:
+                ds.status = "failed"
+        job.finished_at = datetime.now(UTC)
+    INGEST_PROGRESS.pop(job_id, None)

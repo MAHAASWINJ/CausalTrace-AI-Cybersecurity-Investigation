@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import re
+from functools import lru_cache
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -98,14 +99,21 @@ def clean_str(v: Any, max_len: int | None = None) -> str | None:
         return None
     if isinstance(v, float) and v != v:  # NaN from pandas
         return None
-    s = _CONTROL.sub("", str(v)).strip()
+    # Printable strings contain no control characters, so the regex can be skipped for them.
+    s = v.strip() if isinstance(v, str) and v.isprintable() else _CONTROL.sub("", str(v)).strip()
     if not s or s.lower() in {"nan", "none", "null", "-"}:
         return None
     return s[:max_len] if max_len else s
 
 
+@lru_cache(maxsize=256)
+def _lower_keys(keys: tuple[Any, ...]) -> dict[str, Any]:
+    # Rows of one file share their columns, so the lower-cased lookup is built once per column set.
+    return {str(k).strip().lower(): k for k in keys}
+
+
 def pick(record: dict[str, Any], canonical: str) -> tuple[Any, str | None]:
-    lower = {str(k).strip().lower(): k for k in record}
+    lower = _lower_keys(tuple(record))
     for alias in FIELD_ALIASES[canonical]:
         if alias in lower:
             val = record[lower[alias]]

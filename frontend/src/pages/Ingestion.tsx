@@ -12,6 +12,10 @@ import { useApi } from "@/lib/hooks";
 import type { Dataset } from "@/lib/types";
 import { fmtNum, fmtTime, humanize } from "@/lib/utils";
 
+interface IngestJob { status: "queued" | "running" | "completed" | "failed"; error: string | null; progress: { phase: string; done: number; total: number } | null; report: IngestReport | null; dataset: Dataset | null }
+const PHASES: Record<string, string> = { queued: "Queued", validating: "Validating records", saving: "Saving events", entities: "Extracting entities", finishing: "Finishing" };
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
 interface IngestReport { accepted: number; rejected: number; duplicates: number; warnings: number; errors: string[]; timestamp_quality: Record<string, number>; event_types: Record<string, number> }
 
 const SCENARIOS = [
@@ -23,11 +27,19 @@ const SCENARIOS = [
   ["contradictory", "Contradictory evidence"],
 ] as const;
 
+/** Map the phase-local count onto one 0-100 bar (validation, saving and entity extraction take similar time). */
+function overallPct(p: NonNullable<IngestJob["progress"]>) {
+  const order = ["queued", "validating", "saving", "entities", "finishing"];
+  const i = Math.max(0, order.indexOf(p.phase));
+  return Math.min(100, Math.max(2, ((i - 1 + p.done / p.total) / 3) * 100));
+}
+
 export default function IngestionPage() {
   const { data: datasets, error, loading, reload } = useApi<Dataset[]>("/datasets");
   const [file, setFile] = useState<File | null>(null);
   const [name, setName] = useState("");
   const [busy, setBusy] = useState(false);
+  const [progress, setProgress] = useState<IngestJob["progress"]>(null);
   const [report, setReport] = useState<{ name: string; report: IngestReport } | null>(null);
   const [drag, setDrag] = useState(false);
   const [gen, setGen] = useState({ scenario: "combined", seed: 42, days: 3 });
@@ -48,16 +60,28 @@ export default function IngestionPage() {
       const fd = new FormData();
       fd.append("file", file);
       fd.append("name", name || file.name);
-      const { data } = await api.post<{ dataset: Dataset; report: IngestReport }>("/datasets/upload", fd);
-      setReport({ name: data.dataset.name, report: data.report });
-      toast.success(`Ingested ${data.report.accepted} events (${data.report.rejected} rejected)`);
+      fd.append("background", "true");
+      const { data } = await api.post<{ dataset: Dataset; job_id: number }>("/datasets/upload", fd);
+      void reload(); // the dataset appears as "processing" straight away
+      let job: IngestJob;
+      for (;;) { // the server stores the events in a background job; poll it for progress
+        await sleep(800);
+        job = (await api.get<IngestJob>(`/datasets/jobs/${data.job_id}`)).data;
+        if (job.status === "completed" || job.status === "failed") break;
+        setProgress(job.progress);
+      }
+      if (job.status === "failed" || !job.report) throw new Error(job.error || "Ingestion failed");
+      setReport({ name: data.dataset.name, report: job.report });
+      toast.success(`Ingested ${fmtNum(job.report.accepted)} events (${job.report.rejected} rejected)`);
       setFile(null);
       setName("");
       void reload();
     } catch (e) {
       toast.error(errorMessage(e, "Upload failed"));
+      void reload();
     } finally {
       setBusy(false);
+      setProgress(null);
     }
   }
 
@@ -110,6 +134,19 @@ export default function IngestionPage() {
                 <div className="flex-1"><Field label="Dataset name" htmlFor="ds-name"><Input id="ds-name" value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. VPN logs November" /></Field></div>
                 <Button onClick={upload} disabled={!file} loading={busy}><UploadCloud /> Upload &amp; ingest</Button>
               </div>
+              {busy && (
+                <div role="status" className="space-y-1.5">
+                  <div className="flex justify-between text-xs text-muted">
+                    <span>{progress ? PHASES[progress.phase] ?? humanize(progress.phase) : "Uploading file"}…</span>
+                    {progress && progress.total > 0 && <span className="tabular-nums">{fmtNum(progress.done)} / {fmtNum(progress.total)}</span>}
+                  </div>
+                  <div className="h-1.5 overflow-hidden rounded-full bg-elevated">
+                    <div className="h-full rounded-full bg-accent transition-[width] duration-500"
+                      style={{ width: `${progress && progress.total ? overallPct(progress) : 2}%` }} />
+                  </div>
+                  <p className="text-[11px] text-faint">You can keep using the app; the dataset is stored in the background.</p>
+                </div>
+              )}
             </CardBody>
           </Card>
           <Card>

@@ -9,6 +9,7 @@ from __future__ import annotations
 import ipaddress
 import re
 from dataclasses import dataclass
+from functools import lru_cache
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -33,6 +34,8 @@ class NormalizedEntity:
         return f"{self.entity_type}:{self.value}"
 
 
+# Normalizers are pure and see the same values over and over in a log file, so results are cached.
+@lru_cache(maxsize=65536)
 def normalize_user(raw: str | None) -> tuple[str, float, str] | None:
     if not raw or not str(raw).strip():
         return None
@@ -50,6 +53,7 @@ def normalize_user(raw: str | None) -> tuple[str, float, str] | None:
     return (low, conf, how) if low else None
 
 
+@lru_cache(maxsize=65536)
 def normalize_ip(raw: str | None) -> tuple[str, float, str] | None:
     if not raw or not str(raw).strip():
         return None
@@ -68,6 +72,7 @@ def normalize_ip(raw: str | None) -> tuple[str, float, str] | None:
     return out, 1.0 if out == s else 0.97, "exact" if out == s else "canonical_ip"
 
 
+@lru_cache(maxsize=65536)
 def normalize_device(raw: str | None) -> tuple[str, float, str] | None:
     if not raw or not str(raw).strip():
         return None
@@ -79,6 +84,7 @@ def normalize_device(raw: str | None) -> tuple[str, float, str] | None:
     return s, conf, how
 
 
+@lru_cache(maxsize=65536)
 def normalize_process(raw: str | None) -> tuple[str, float, str] | None:
     if not raw or not str(raw).strip():
         return None
@@ -93,6 +99,7 @@ def normalize_process(raw: str | None) -> tuple[str, float, str] | None:
     return (exe, 1.0, "exact") if exe == s else (exe, 0.95, "executable_basename")
 
 
+@lru_cache(maxsize=65536)
 def normalize_path(raw: str | None) -> tuple[str, float, str] | None:
     if not raw or not str(raw).strip():
         return None

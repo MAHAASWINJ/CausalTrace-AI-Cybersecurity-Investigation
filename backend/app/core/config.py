@@ -47,7 +47,7 @@ class Settings(BaseSettings):
     # full workflow in a lab deployment; set to "viewer" for shared deployments.
     default_registration_role: Literal["viewer", "analyst"] = "analyst"
 
-    max_upload_mb: int = 25
+    max_upload_mb: int = 200
     max_events_per_upload: int = 200_000
     rate_limit_per_minute: int = 240
     auth_rate_limit_per_minute: int = 20

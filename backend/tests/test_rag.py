@@ -71,6 +71,18 @@ def test_upload_document_and_reject_bad_files(client, analyst):
     assert fake_pdf.status_code == 422
 
 
+
+def test_upload_csv_document_keeps_rows_searchable(client, analyst):
+    body = (b"CVE ID,Description,CVSS\nCVE-2099-0001,\"Heap overflow in the zeta parser, remote code execution\",9.8\n"
+            b"CVE-2099-0002,Reflected cross-site scripting in the omega login page,6.1\n")
+    r = client.post("/api/v1/knowledge/upload", headers=analyst, data={"title": "CVE sample", "source_type": "cve"},
+                    files={"file": ("cves.csv", io.BytesIO(body), "text/csv")})
+    assert r.status_code == 201, r.text
+    doc = client.get(f"/api/v1/knowledge/documents/{r.json()['id']}", headers=analyst).json()
+    text = "\n".join(c["content"] for c in doc["chunks"])
+    assert "CVE ID: CVE-2099-0001 | Description: Heap overflow in the zeta parser, remote code execution" in text
+
+
 def test_rag_answer_cites_sources_with_builtin_engine(client, analyst):
     _seed(client, analyst)
     r = client.post("/api/v1/rag/query", headers=analyst,

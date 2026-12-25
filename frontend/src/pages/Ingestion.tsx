@@ -118,7 +118,7 @@ export default function IngestionPage() {
       <RequireRole role="analyst" fallback={<p className="mb-6 text-sm text-muted">Your role is read-only; uploads are disabled.</p>}>
         <div className="grid gap-4 lg:grid-cols-[1.4fr_1fr]">
           <Card>
-            <CardHeader title="Upload security events" icon={<UploadCloud />} description="Max 25 MB per file. Common field aliases (e.g. @timestamp, src_ip/source_ip, host/device, Windows event IDs) are recognised." />
+            <CardHeader title="Upload security events" icon={<UploadCloud />} description="Max 200 MB per file. Common field aliases (e.g. @timestamp, src_ip/source_ip, host/device, Windows event IDs) are recognised." />
             <CardBody className="space-y-4">
               <div
                 onDragOver={(e) => { e.preventDefault(); setDrag(true); }} onDragLeave={() => setDrag(false)} onDrop={onDrop}

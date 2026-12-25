@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile, status
+from fastapi.concurrency import run_in_threadpool
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
@@ -77,9 +78,10 @@ async def upload(request: Request, file: UploadFile = File(...), title: str = Fo
     if source_url and not source_url.startswith(("https://", "http://")):
         raise HTTPException(422, "source_url must be an http(s) URL")
     try:
-        doc = kb.ingest_document(db, content=content, filename=filename, title=title or None, source_type=source_type,
-                                 source_url=source_url or None, tags=[t.strip() for t in tags.split(",") if t.strip()][:20],
-                                 user_id=user.id)
+        # Large documents take a while to chunk and embed; keep the event loop free for other requests.
+        doc = await run_in_threadpool(
+            kb.ingest_document, db, content=content, filename=filename, title=title or None, source_type=source_type,
+            source_url=source_url or None, tags=[t.strip() for t in tags.split(",") if t.strip()][:20], user_id=user.id)
     except kb.KnowledgeError as exc:
         raise HTTPException(422, str(exc)) from None
     audit(db, "knowledge.upload", user_id=user.id, request=request, resource_type="knowledge_document",

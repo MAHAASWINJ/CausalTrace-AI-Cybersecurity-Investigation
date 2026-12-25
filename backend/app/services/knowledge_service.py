@@ -1,6 +1,7 @@
 """Knowledge-base management: extract, clean, chunk, embed and store documents."""
 from __future__ import annotations
 
+import csv
 import hashlib
 import io
 import json
@@ -20,7 +21,7 @@ from app.rag.safety import clean_text, detect_injection
 
 logger = logging.getLogger("causaltrace.knowledge")
 
-ALLOWED_EXT = {".txt", ".md", ".pdf", ".json"}
+ALLOWED_EXT = {".txt", ".md", ".pdf", ".json", ".csv"}
 SOURCE_TYPES = {"mitre", "nist", "cve", "policy", "documentation", "upload"}
 _SPLITTER = RecursiveCharacterTextSplitter(chunk_size=900, chunk_overlap=120,
                                            separators=["\n## ", "\n### ", "\n\n", "\n", ". ", " "])
@@ -55,7 +56,26 @@ def extract_text(content: bytes, filename: str) -> str:
         except json.JSONDecodeError:
             raise KnowledgeError("invalid JSON") from None
         return json.dumps(data, indent=1, ensure_ascii=False)
+    if ext == ".csv":
+        return _csv_text(text)
     return text
+
+
+def _csv_text(text: str) -> str:
+    """One ``column: value | ...`` line per row, blank-line separated so chunks keep whole rows."""
+    try:
+        dialect = csv.Sniffer().sniff(text[:4096], delimiters=",;\t|")
+    except csv.Error:
+        dialect = csv.excel
+    reader = csv.DictReader(io.StringIO(text), dialect=dialect)
+    if not reader.fieldnames:
+        raise KnowledgeError("CSV has no header row")
+    lines = []
+    for row in reader:
+        cells = [f"{str(k).strip()}: {str(v).strip()}" for k, v in row.items() if k is not None and v and str(v).strip()]
+        if cells:
+            lines.append(" | ".join(cells))
+    return "\n\n".join(lines)
 
 
 def parse_front_matter(text: str) -> tuple[dict[str, Any], str]:

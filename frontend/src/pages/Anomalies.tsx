@@ -145,7 +145,8 @@ function ModelPanel({ datasets, active, onChange }: { datasets: Dataset[]; activ
   async function detect() {
     setBusy("detect");
     try {
-      const { data } = await api.post<{ n_events: number; n_anomalies: number }>("/anomaly/detect", { dataset_id: Number(detectId) });
+      const { data } = await api.post<{ n_events: number; n_anomalies: number }>("/anomaly/detect", { dataset_id: Number(detectId) },
+        { timeout: 15 * 60_000 }); // tens of thousands of events take about a minute to score
       toast.success(`${data.n_anomalies} of ${data.n_events} events flagged`);
       onChange();
     } catch (e) { toast.error(errorMessage(e, "Detection failed")); } finally { setBusy(null); }
@@ -185,6 +186,7 @@ function ModelPanel({ datasets, active, onChange }: { datasets: Dataset[]; activ
               {datasets.map((d) => <option key={d.id} value={d.id}>#{d.id} {d.name}</option>)}
             </Select>
             <Button size="sm" variant="secondary" className="w-full" onClick={detect} disabled={!detectId || !active} loading={busy === "detect"}><Play /> Detect anomalies</Button>
+            {busy === "detect" && <p role="status" className="text-[11px] text-muted">Scoring events… large datasets take about a minute. Results below are from the previous run until this finishes.</p>}
           </div>
         </RequireRole>
       </CardBody>

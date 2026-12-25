@@ -78,26 +78,32 @@ def detect(db: Session, dataset_id: int, model: ModelVersion, *, explain: bool =
     res = det.score(feats)
     sev = {e.id: e.severity for e in events}
     order = sorted(range(len(res.event_ids)), key=lambda i: -res.raw[i])
-    explain_set = set(order[:MAX_EXPLAINED]) if explain else set()
+    top = order[:MAX_EXPLAINED] if explain else []
+    explained = dict(zip(top, det.explain_many(feats.iloc[top]), strict=True)) if top else {}
     now = datetime.now(UTC)
+    numeric = set(det.numeric)
+    # Plain rows from one to_dict pass: per-event .loc lookups and ORM objects dominated the runtime.
+    feature_rows = feats[det.feature_names].to_dict("records")
     rows = []
     n_anom = 0
     for i, eid in enumerate(res.event_ids):
         norm, is_a = float(res.normalized[i]), bool(res.is_anomaly[i])
         n_anom += is_a
-        contribs = det.explain(feats.loc[eid]) if i in explain_set else []
-        row = feats.loc[eid]
-        rows.append(Anomaly(
-            event_id=eid, model_version_id=model.id, score=round(norm, 6), raw_score=float(res.raw[i]),
-            is_anomaly=is_a, risk_level=risk_level(norm, is_a, sev[eid]),
-            features={k: (round(float(row[k]), 4) if k in det.numeric else str(row[k])) for k in det.feature_names},
-            feature_contributions=contribs, explanation=explanation_text(contribs, is_a) if contribs else
-            ("Flagged as anomalous." if is_a else "Within the learned normal range."), detected_at=now,
-        ))
+        contribs = explained.get(i, [])
+        row = feature_rows[i]
+        rows.append({
+            "event_id": eid, "model_version_id": model.id, "score": round(norm, 6), "raw_score": float(res.raw[i]),
+            "is_anomaly": is_a, "risk_level": risk_level(norm, is_a, sev[eid]),
+            "features": {k: (round(float(v), 4) if k in numeric else str(v)) for k, v in row.items()},
+            "feature_contributions": contribs, "explanation": explanation_text(contribs, is_a) if contribs else
+            ("Flagged as anomalous." if is_a else "Within the learned normal range."), "detected_at": now,
+        })
     # Delete and insert only once the rows are ready so SQLite's write lock is held briefly.
-    db.execute(delete(Anomaly).where(Anomaly.model_version_id == model.id,
-                                     Anomaly.event_id.in_([e.id for e in events])))
-    db.add_all(rows)
+    # A subquery, not a list of ids: large datasets exceed SQLite's limit on bound parameters.
+    dataset_events = select(SecurityEvent.id).where(SecurityEvent.dataset_id == dataset_id)
+    db.execute(delete(Anomaly).where(Anomaly.model_version_id == model.id, Anomaly.event_id.in_(dataset_events)))
+    for start in range(0, len(rows), 2000):
+        db.execute(Anomaly.__table__.insert(), rows[start : start + 2000])
     db.commit()
     result = {"dataset_id": dataset_id, "model_version_id": model.id, "n_events": len(events), "n_anomalies": n_anom,
               "threshold": model.threshold}

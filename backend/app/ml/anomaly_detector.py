@@ -107,25 +107,32 @@ class AnomalyDetector:
         value and measure the change in anomaly score. Positive = the observed
         value made the event look more anomalous. This is a local, model-specific
         approximation, not a causal explanation."""
-        base = pd.DataFrame([row[self.feature_names]])
-        variants = [base]
-        for f in self.feature_names:
-            v = base.copy()
-            v[f] = self.reference[f]
-            variants.append(v)
-        X = pd.concat(variants, ignore_index=True)
+        return self.explain_many(pd.DataFrame([row[self.feature_names]]), top_k)[0]
+
+    def explain_many(self, rows: pd.DataFrame, top_k: int = 5) -> list[list[dict[str, Any]]]:
+        """``explain`` for several events, scored in one pass (each scoring call has a large fixed cost)."""
+        names = self.feature_names
+        base = rows[names].reset_index(drop=True)
+        k = len(names) + 1
+        # Block layout per event: the observed row, then one variant per occluded feature.
+        X = base.loc[base.index.repeat(k)].reset_index(drop=True)
+        for j, f in enumerate(names, start=1):
+            X.loc[j::k, f] = self.reference[f]
         for c in self.numeric:
             X[c] = X[c].astype(float)
-        scores = self._raw(X)
-        out = []
-        for i, f in enumerate(self.feature_names, start=1):
-            delta = float(scores[0] - scores[i])
-            if abs(delta) < 1e-6:
-                continue
-            out.append({"feature": f, "value": _jsonable(row[f]), "reference": _jsonable(self.reference[f]),
-                        "contribution": round(delta, 5), "description": FEATURE_DESCRIPTIONS.get(f, f)})
-        out.sort(key=lambda d: d["contribution"], reverse=True)
-        return out[:top_k]
+        scores = self._raw(X).reshape(len(base), k)
+        explanations = []
+        for r in range(len(base)):
+            out = []
+            for j, f in enumerate(names, start=1):
+                delta = float(scores[r, 0] - scores[r, j])
+                if abs(delta) < 1e-6:
+                    continue
+                out.append({"feature": f, "value": _jsonable(base.at[r, f]), "reference": _jsonable(self.reference[f]),
+                            "contribution": round(delta, 5), "description": FEATURE_DESCRIPTIONS.get(f, f)})
+            out.sort(key=lambda d: d["contribution"], reverse=True)
+            explanations.append(out[:top_k])
+        return explanations
 
     # persistence -------------------------------------------------------
     def save(self, path: Path) -> str:

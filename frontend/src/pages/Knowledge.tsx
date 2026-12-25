@@ -71,9 +71,9 @@ export default function KnowledgePage() {
       <div className="grid gap-4 lg:grid-cols-2">
         <RequireRole role="analyst" fallback={<Card><EmptyState title="Read-only" description="Uploading documents requires the analyst role." /></Card>}>
           <Card>
-            <CardHeader title="Upload a document" icon={<Upload />} description=".txt, .md, .pdf or .json · max 25 MB" />
+            <CardHeader title="Upload a document" icon={<Upload />} description=".txt, .md, .pdf, .json or .csv · max 200 MB" />
             <CardBody className="space-y-3">
-              <input type="file" accept=".txt,.md,.pdf,.json" aria-label="Document file" onChange={(e) => setFile(e.target.files?.[0] ?? null)} className="text-xs text-muted file:mr-3 file:rounded-md file:border file:border-line file:bg-elevated file:px-3 file:py-1.5 file:text-ink" />
+              <input type="file" accept=".txt,.md,.pdf,.json,.csv" aria-label="Document file" onChange={(e) => setFile(e.target.files?.[0] ?? null)} className="text-xs text-muted file:mr-3 file:rounded-md file:border file:border-line file:bg-elevated file:px-3 file:py-1.5 file:text-ink" />
               <div className="grid grid-cols-2 gap-3">
                 <Field label="Title" htmlFor="kb-title"><Input id="kb-title" value={meta.title} onChange={(e) => setMeta({ ...meta, title: e.target.value })} /></Field>
                 <Field label="Source type" htmlFor="kb-type">

@@ -69,6 +69,13 @@ def test_switching_the_model_reembeds_in_the_background(semantic, client, monkey
     assert not knowledge_service.stale_documents(db)
     db.delete(doc)
     db.commit()
+    # the other tests share these documents and search with the hashing model
+    monkeypatch.setattr(get_settings(), "embedding_backend", "hashing")
+    embeddings.get_embedder.cache_clear()
+    if job_handlers.reindex_if_needed(db):
+        run_jobs()
+    db.expire_all()
+    assert not knowledge_service.stale_documents(db)
     db.close()
 
 

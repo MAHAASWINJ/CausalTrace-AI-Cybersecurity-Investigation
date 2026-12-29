@@ -28,18 +28,25 @@ For each hypothesis template with ordered stages k = 1..K:
 Uncertainty: a reliability-dropout bootstrap keeps each record with probability
 R(e) (a record is treated as accurate with probability equal to its
 reliability) and recomputes the score; the 5th–95th percentile interval is
-reported. Confidence values are model scores, not calibrated probabilities of
-compromise, and hypotheses are not mutually exclusive.
+reported. The weights β are learned from labelled synthetic cases (app.research.learn);
+EXPERT_BETA holds the hand-set starting point. A logistic curve per kind of explanation
+turns the logit into ``score_components["probability"]``: how often explanations with
+that score read their evidence correctly. It is calibrated on synthetic cases; on real
+logs it was wrong until refitted with cases of that site (``calibration`` in the
+hypothesis configuration). Hypotheses are not mutually exclusive.
 """
 from __future__ import annotations
 
 import hashlib
+import json
 import math
 import re
 from collections import defaultdict
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime
+from functools import lru_cache
+from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -50,33 +57,67 @@ from app.engine.graph import TS_TOLERANCE
 from app.engine.profiles import Profile, periodic_type
 from app.engine.reliability import BAD_OUTCOMES, evidential_weight
 from app.engine.types import Evidence, HypothesisResult, ReliabilityResult, StageMatch
-from app.services.preprocessing_service import SENSITIVE_PATH, SUSPICIOUS_PROCESS
+from app.services.preprocessing_service import LOG_TAMPER, RECOVERY_INHIBIT, SENSITIVE_PATH, SUSPICIOUS_PROCESS
 
 Q = 0.6
 MATCH_THRESHOLD = 0.15
 STAGING_TOOL = re.compile(r"(rclone|7z(a)?\.exe|\b7z\b|winrar|rar\.exe|megasync|megacmd|curl.+-T|pscp|scp\.exe|ftp\.exe)", re.I)
 PRIV_CMD = re.compile(r"(net1?\.exe\s+(local)?group\s+\S+.*\s/add|add-localgroupmember|\bsudo\b|usermod\s+-aG)", re.I)
+RANSOM_FILE = re.compile(r"(\.(locked|encrypted|crypt|enc|lockbit|ryk|conti)$|(readme|restore|recover|decrypt)[^/\\]*\.(txt|html|hta)$)", re.I)
+ACCOUNT_CREATED = re.compile(r"(creat|add_user|new_user|enable|useradd|4720|4722)", re.I)
+REMOVABLE = re.compile(r"(removable|\busb\b|^[d-z]:[\\/]|/media/|/mnt/usb)", re.I)
 TICKET = re.compile(r"\b(CHG|INC|REQ|RITM|TICKET)[-_ ]?\d{3,}", re.I)
+
+
+EXPERT_BETA = {"intercept": -5.0, "coverage": 2.0, "support": 2.0, "temporal": 1.0, "entity": 1.0, "anomaly": 1.0,
+               "explain": 3.0, "contradiction": 3.0, "missing": 1.5, "min_stages": 1.5}
+LEARNED_PATH = Path(__file__).with_name("learned_weights.json")  # written by app.research.learn
+
+
+@lru_cache
+def learned_weights() -> dict[str, Any]:
+    return json.loads(LEARNED_PATH.read_text(encoding="utf-8")) if LEARNED_PATH.exists() else {}
 
 
 @dataclass
 class HypothesisConfig:
-    beta: dict[str, float] = field(default_factory=lambda: {
-        "intercept": -5.0, "coverage": 2.0, "support": 2.0, "temporal": 1.0, "entity": 1.0, "anomaly": 1.0,
-        "explain": 3.0, "contradiction": 3.0, "missing": 1.5, "min_stages": 1.5,
-    })
+    """Weights learned from labelled cases by default; expert weights with ``use_learned=False`` or as soon as
+    a weight is set by hand (calibrated probabilities are then not available)."""
+
+    beta: dict[str, float] = field(default_factory=lambda: dict(EXPERT_BETA))
     priors: dict[str, float] = field(default_factory=lambda: {"malicious": 0.0, "benign": 0.5, "data_quality": -0.5})
+    use_learned: bool = True
     bootstrap_samples: int = 100
     use_reliability: bool = True
     use_contradictions: bool = True
     use_temporal: bool = True
+    calibration: dict[str, list[float]] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        # with use_learned=False a calibration passed in stays; dataclasses.replace relies on this
+        learned = learned_weights() if self.use_learned else {}
+        if learned:
+            self.beta = dict(learned["beta"])
+            self.priors = dict(learned["priors"])
+            self.calibration = learned["calibration"]
+
+    def probability(self, kind: str, logit: float) -> float | None:
+        """Calibrated probability that a hypothesis with this score reads its evidence correctly."""
+        if kind not in self.calibration:
+            return None
+        slope, offset = self.calibration[kind]
+        return _sigmoid(slope * logit + offset)
 
     @classmethod
     def from_dict(cls, d: dict | None) -> HypothesisConfig:
-        c = cls()
+        by_hand = bool(d and (d.get("beta") or d.get("priors")))
+        c = cls(use_learned=not by_hand and bool((d or {}).get("use_learned", True)))
         if d:
             c.beta.update({k: float(v) for k, v in d.get("beta", {}).items() if k in c.beta})
             c.priors.update({k: float(v) for k, v in d.get("priors", {}).items() if k in c.priors})
+            # a curve fitted on this site's own judged cases: {kind: [slope, offset]}
+            c.calibration = {**c.calibration, **{k: [float(v[0]), float(v[1])] for k, v in (d.get("calibration") or {}).items()
+                                                 if k in c.priors and len(v) == 2}}
             for k in ("use_reliability", "use_contradictions", "use_temporal"):
                 if k in d:
                     setattr(c, k, bool(d[k]))
@@ -99,6 +140,7 @@ class AnalysisContext:
         self.config = config or HypothesisConfig()
         self._bursts: dict[str, dict[str, dict]] | None = None
         self._blamed_skew: set[int] | None = None
+        self.foreign_logons: dict[str, list[Evidence]] | None = None
 
     def weight(self, e: Evidence) -> float:
         if not self.config.use_reliability:
@@ -211,6 +253,7 @@ class Template:
     mitre: list[dict[str, str]]
     ordered: bool = True
     min_stages: int = 1
+    anchor_on: str = "actor"  # "source": one hypothesis per source address instead of per account
 
     @property
     def is_benign(self) -> bool:
@@ -317,12 +360,99 @@ def p_privileged_use(e, ctx, prior):
 def p_lateral(e, ctx, prior):
     if e.event_type != "login_success" or not e.user or not e.device or e.ts is None:
         return None
-    if not (e.src_ip and is_private_ip(e.src_ip)) or ctx.profile.habitual_device(e.user, e.device, e.timestamp):
+    # a source that is not an address (some logs record the computer's name) counts as internal
+    if not e.src_ip or _public(e.src_ip) or ctx.profile.habitual_device(e.user, e.device, e.timestamp):
         return None
     others = {x.device for x in ctx.items if x.event_type == "login_success" and x.user == e.user and x.device
               and x.device != e.device and x.ts is not None and abs(x.ts - e.ts) <= 3600
               and not ctx.profile.habitual_device(e.user, x.device, x.timestamp)}
     return 0.9 if others else 0.6
+
+
+def _foreign_logon(e: Evidence, ctx: AnalysisContext) -> bool:
+    return (e.event_type == "login_success" and bool(e.user and e.src_ip) and e.ts is not None
+            and not ctx.profile.habitual_ip(e.user, e.src_ip, e.timestamp))
+
+
+def p_foreign_accounts(e, ctx, prior):
+    """Several accounts appear on one address that none of them normally uses."""
+    if not _foreign_logon(e, ctx):
+        return None
+    if ctx.foreign_logons is None:
+        ctx.foreign_logons = defaultdict(list)
+        for x in ctx.items:
+            if _foreign_logon(x, ctx):
+                ctx.foreign_logons[x.src_ip].append(x)
+    users = {x.user for x in ctx.foreign_logons[e.src_ip] if abs(x.ts - e.ts) <= 86400}
+    return 1.0 if len(users) >= 3 else 0.5 if len(users) == 2 else None
+
+
+def p_mass_modification(e, ctx, prior):
+    if e.event_type != "file_modify" or e.ts is None:
+        return None
+    actor = e.user or e.device
+    n = sum(1 for x in ctx.items if x.event_type == "file_modify" and (x.user or x.device) == actor
+            and x.ts is not None and abs(x.ts - e.ts) <= 600 and not x.is_duplicate)
+    if n >= 5 and RANSOM_FILE.search(e.file_path or ""):
+        return 1.0
+    return min(1.0, n / 40) if n >= 15 else None
+
+
+def p_recovery_inhibited(e, ctx, prior):
+    return 1.0 if e.event_type == "process_start" and RECOVERY_INHIBIT.search(_text(e)) else None
+
+
+def p_account_created(e, ctx, prior):
+    if e.event_type != "account_change" or (e.outcome or "").lower() in BAD_OUTCOMES:
+        return None
+    if not ACCOUNT_CREATED.search(f"{e.action or ''} {e.message or ''}"):
+        return None
+    return 0.3 if ctx.profile.habitual_privileged(e.user, e.timestamp) else 1.0
+
+
+def _created_account(e: Evidence) -> str | None:
+    if e.event_type == "account_change" and (e.resource or "").lower().startswith("user:"):
+        return e.resource[5:].strip().lower() or None
+    return None
+
+
+def p_created_account_used(e, ctx, prior):
+    if not e.user or e.ts is None or e.event_type not in ("login_success", "process_start", "file_access"):
+        return None
+    return 0.9 if any(_created_account(x) == e.user.lower() and x.ts is not None and x.ts <= e.ts + ctx.tolerance(x, e)
+                      for x, _ in _accessed(prior, "account_created")) else None
+
+
+def p_own_bulk_access(e, ctx, prior):
+    if not e.user or not ctx.profile.habitual_device(e.user, e.device, e.timestamp) or e.user in ctx.bursts["user"]:
+        return None
+    return p_collection(e, ctx, prior)
+
+
+def p_removal(e, ctx, prior):
+    if e.event_type in ("file_modify", "file_access") and REMOVABLE.search(e.file_path or ""):
+        return 0.8
+    return p_transfer(e, ctx, prior)
+
+
+def p_log_tampering(e, ctx, prior):
+    return 1.0 if e.event_type == "process_start" and LOG_TAMPER.search(_text(e)) else None
+
+
+def p_near_tampering(e, ctx, prior):
+    if e.ts is None or not (p_execution(e, ctx, prior) or p_priv_escalation(e, ctx, prior) or p_staging(e, ctx, prior)):
+        return None
+    return 0.7 if any(x.device == e.device and x.id != e.id and x.ts is not None and abs(x.ts - e.ts) <= 7200
+                      for x, _ in _accessed(prior, "tampering")) else None
+
+
+def p_new_location(e, ctx, prior):
+    if not _foreign_logon(e, ctx) or not _public(e.src_ip):
+        return None
+    if e.user in ctx.bursts["user"] or e.src_ip in ctx.bursts["ip"]:
+        return None
+    others = {x.user for x in ctx.items if x.event_type in ("login_success", "login_failure") and x.src_ip == e.src_ip}
+    return 0.9 if others == {e.user} else None
 
 
 def p_collection(e, ctx, prior):
@@ -447,6 +577,21 @@ def c_admin_lateral(e, ctx, prior):
     return None
 
 
+def c_shared_source(e, ctx, prior):
+    n = ctx.profile.regular_users_of(e.src_ip, e.timestamp) if e.event_type == "login_success" else 0
+    if n >= 3:
+        return min(0.9, 0.5 + 0.1 * n), f"{n} accounts regularly log on from {e.src_ip} (shared host, proxy or jump server)."
+    return None
+
+
+def c_mass_change_by_actor(e, ctx, prior):
+    if p_recovery_inhibited(e, ctx, prior) or p_log_tampering(e, ctx, prior):
+        acting = {x.user for st in prior.values() for x, _ in st}
+        if e.user in acting:
+            return 0.9, "The same account disabled recovery or logging."
+    return None
+
+
 def c_transfer_blocked(e, ctx, prior):
     if e.event_type != "network_connection" or (e.outcome or "").lower() not in BAD_OUTCOMES:
         return None
@@ -519,7 +664,7 @@ def c_burst_errors(e, ctx, prior):
 STAGE_TARGETS = {c_transfer_blocked: ("transfer", "exfiltration")}
 
 REINTERPRETATIONS = {c_access_habitual, c_admin_pattern, c_admin_lateral, c_periodic_activity, c_reliable_anomaly,
-                     c_burst_errors, c_failures_from_own_device}
+                     c_burst_errors, c_failures_from_own_device, c_shared_source}
 
 
 def _t(tid: str, name: str, tactic: str) -> dict[str, str]:
@@ -631,6 +776,80 @@ TEMPLATES: list[Template] = [
         min_stages=3,
     ),
     Template(
+        "stolen_credentials", "Stolen credentials used from one computer",
+        "Several accounts log on from an address that none of them normally uses. Every single logon looks valid; "
+        "the pattern does not.",
+        "malicious",
+        [Stage("foreign_accounts", "Accounts appearing on an address that is new to them", True, p_foreign_accounts,
+               "Authentication logs with source addresses.", {"event_type": "login_success"}),
+         Stage("new_hosts", "Logons to hosts the accounts do not normally use", False, p_lateral,
+               "Authentication logs on the destination hosts.", {"event_type": "login_success"}),
+         Stage("activity", "Activity of those accounts afterwards", False, p_collection,
+               "File or process telemetry on the destination hosts.", {"event_type": "file_access"})],
+        [c_shared_source, c_admin_lateral],
+        [_t("T1078", "Valid Accounts", "Initial Access"), _t("T1550", "Use Alternate Authentication Material", "Lateral Movement"),
+         _t("T1021", "Remote Services", "Lateral Movement")], anchor_on="source",
+    ),
+    Template(
+        "ransomware", "Ransomware or mass file destruction",
+        "Many files are changed within minutes by one account or host, typically after backups or recovery "
+        "options were disabled.",
+        "malicious",
+        [Stage("recovery_inhibited", "Backups or recovery disabled", False, p_recovery_inhibited,
+               "Endpoint process telemetry with command lines.", {"event_type": "process_start"}),
+         Stage("mass_modification", "Mass file modification", True, p_mass_modification,
+               "File-server audit logs including writes and renames.", {"event_type": "file_modify"})],
+        [c_periodic_activity],
+        [_t("T1486", "Data Encrypted for Impact", "Impact"), _t("T1490", "Inhibit System Recovery", "Impact")],
+    ),
+    Template(
+        "account_persistence", "Persistence through a new account",
+        "An account without administrative history creates or enables another account, which is then used.",
+        "malicious",
+        [Stage("account_created", "Account created or enabled by an unusual actor", True, p_account_created,
+               "Directory audit records of account changes.", {"event_type": "account_change", "action": "create_user"}),
+         Stage("created_account_used", "Activity of the created account", False, p_created_account_used,
+               "Authentication logs of the created account.", {"event_type": "login_success"})],
+        [c_admin_pattern],
+        [_t("T1136", "Create Account", "Persistence"), _t("T1098", "Account Manipulation", "Persistence")],
+    ),
+    Template(
+        "insider_data_theft", "Data removal by an authorised user",
+        "An account reads unusually many or sensitive files from its own device and moves data to removable media "
+        "or an outside address. There is no sign that anyone else uses the account.",
+        "malicious",
+        [Stage("bulk_access", "Bulk or sensitive access from the user's own device", True, p_own_bulk_access,
+               "File-server audit logs.", {"event_type": "file_access"}),
+         Stage("removal", "Copy to removable media or an outside address", True, p_removal,
+               "Endpoint device-control logs, or firewall records with byte counts.",
+               {"event_type": "network_connection", "bytes_out": 100_000_000, "dst_ip": "203.0.113.250"})],
+        [c_burst_on_actor, c_external_logon_by_actor, c_suspicious_by_actor, c_periodic_activity],
+        [_t("T1052", "Exfiltration Over Physical Medium", "Exfiltration"),
+         _t("T1567", "Exfiltration Over Web Service", "Exfiltration")],
+    ),
+    Template(
+        "defense_evasion", "Logging or protection disabled",
+        "Logs are cleared or security tools are stopped, which hides other activity on the host.",
+        "malicious",
+        [Stage("tampering", "Logs cleared or protection stopped", True, p_log_tampering,
+               "Endpoint process telemetry with command lines.", {"event_type": "process_start"}),
+         Stage("covered_activity", "Suspicious activity on the same host around that time", False, p_near_tampering,
+               "Copies of the host's logs forwarded before they were cleared.", {"event_type": "process_start"})],
+        [c_periodic_activity],
+        [_t("T1070.001", "Indicator Removal: Clear Windows Event Logs", "Defense Evasion"),
+         _t("T1562.001", "Impair Defenses: Disable or Modify Tools", "Defense Evasion")],
+    ),
+    Template(
+        "benign_new_location", "Legitimate sign-in from a new location",
+        "One account signs in from an outside address it has not used before, without failed attempts and without "
+        "other accounts using that address, as when travelling.",
+        "benign",
+        [Stage("new_location", "Single-account sign-in from a new outside address", True, p_new_location,
+               "Travel or remote-work confirmation from the user.")],
+        [c_burst_on_actor, c_suspicious_by_actor, c_nonhabitual_priv, c_external_transfer, c_mass_change_by_actor],
+        [], ordered=False,
+    ),
+    Template(
         "benign_admin_activity", "Legitimate administrative activity",
         "Privilege or account changes by an account that routinely performs them, during business hours, "
         "from familiar infrastructure.",
@@ -712,6 +931,8 @@ def _thread_keys(e: Evidence) -> set[str]:
             keys.add("pip:" + ip)
     if not e.user and e.device:
         keys.add("device:" + e.device)
+    if created := _created_account(e):
+        keys.add("user:" + created)
     return keys
 
 
@@ -758,7 +979,7 @@ def match_template(t: Template, ctx: AnalysisContext) -> list[_Matched]:
         return [_with_contradictions(t, ctx, prior, "all low-quality records")]
     groups: dict[str, list[tuple[Evidence, float]]] = defaultdict(list)
     for e, s in anchors:
-        groups[_actor(e)].append((e, s))
+        groups[f"source {e.src_ip}" if t.anchor_on == "source" else _actor(e)].append((e, s))
     ranked = sorted(groups.items(), key=lambda kv: -sum(ctx.weight(e) * s for e, s in kv[1]))[:MAX_THREADS]
     out = []
     for label, seed in ranked:
@@ -940,6 +1161,30 @@ def score_hypotheses(ctx: AnalysisContext, templates: list[Template] | None = No
     return results
 
 
+EXPLAINED_CONFIDENCE = 0.5  # hypotheses below this do not count as an explanation
+
+
+def unexplained_activity(ctx: AnalysisContext, hypotheses: list[HypothesisResult], limit: int = 25) -> dict[str, Any]:
+    """Suspicious records that no reasonably plausible hypothesis accounts for, grouped by account or host.
+
+    The templates cover known patterns only. This list makes their blind spots visible instead of letting the
+    best-matching template stand for everything that was observed."""
+    explained = {i for h in hypotheses if h.confidence >= EXPLAINED_CONFIDENCE for i in h.supporting}
+    suspicious = [e for e in ctx.items if not e.is_duplicate and (e.is_anomaly or e.severity in ("high", "critical"))]
+    rest = [e for e in suspicious if e.id not in explained]
+    groups: dict[str, list[Evidence]] = defaultdict(list)
+    for e in rest:
+        groups[_actor(e)].append(e)
+    ranked = sorted(groups.items(), key=lambda kv: (-sum(e.anomaly_score or 0.5 for e in kv[1]), kv[0]))
+    return {
+        "n_suspicious": len(suspicious), "n_unexplained": len(rest),
+        "share": round(len(rest) / len(suspicious), 4) if suspicious else 0.0,
+        "groups": [{"actor": actor, "n_events": len(evs), "event_types": sorted({e.event_type for e in evs}),
+                    "event_ids": [e.id for e in sorted(evs, key=lambda e: (-(e.anomaly_score or 0), e.id))[:10]]}
+                   for actor, evs in ranked[:limit]],
+    }
+
+
 SUBSUME_OVERLAP = 0.8      # share of A's supporting records that B also uses
 SUBSUME_MARGIN = 0.10      # B's confidence may be at most this much lower than A's
 
@@ -1056,6 +1301,9 @@ def _build_result(t: Template, m: _Matched, ctx: AnalysisContext, f: dict[str, f
     causal = causal_chain(t, m, ctx)
     comps = {k: round(v, 4) for k, v in f.items()}
     comps.update({"logit": round(z, 4), "matched_stages": matched_stages})
+    probability = ctx.config.probability(t.kind, z)
+    if probability is not None:
+        comps["probability"] = round(probability, 4)
     return HypothesisResult(
         template_key=t.key, title=f"{t.title} ({m.anchor})" if m.anchor else t.title, anchor=m.anchor,
         description=t.description, is_benign=t.is_benign, mitre_techniques=t.mitre,

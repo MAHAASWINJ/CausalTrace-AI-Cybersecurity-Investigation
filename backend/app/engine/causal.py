@@ -6,31 +6,40 @@ observations is graded into one of three evidence levels:
 mechanistic    an explicit, recorded mechanism connects the two records: the same
                session identifier, a parent/child process relationship, or a
                network connection attributed to the earlier process on the same host.
-associational  no recorded mechanism, but across the event history the later event
-               type follows the earlier one (for the same entity, within the window)
-               more often than it follows other activity, after Mantel-Haenszel
-               stratification on entity activity level (a crude confounder control).
-               Reported as an adjusted risk ratio, i.e. an observational association.
+associational  no recorded mechanism, but in the rest of the event history the later event
+               type follows the earlier one more often than it follows other activity of
+               the *same* user or device in the *same* part of the day. All of these must
+               hold: adjusted risk ratio >= 2; its 95 % confidence interval, computed over
+               entities rather than events, stays above 1; at least three entities
+               contribute; and the ratio is higher than the one obtained by looking
+               backwards in time (a placebo test: two types that merely occur in the same
+               bursts of activity precede each other as often as they follow each other).
 temporal_only  only temporal order and shared entities connect the records.
 
-Limitations: units (events) are not independent, the stratification controls only
-one confounder, and the history may contain the incident itself. Associational
-evidence therefore raises plausibility; it does not establish causation.
+Comparing each entity with itself removes every confounder that is constant for it (role,
+habits, privileges, amount of activity); the time-of-day strata remove the daily rhythm.
+The records of the case under investigation are left out of the history. The E-value states
+how strong an unmeasured confounder would have to be to explain the association away.
+What remains impossible with recorded data alone is ruling out such a confounder, so an
+association raises plausibility and is never reported as causation.
 """
 from __future__ import annotations
 
-from bisect import bisect_right
+import math
+from bisect import bisect_left, bisect_right
 from collections import defaultdict
 from dataclasses import dataclass
 from typing import Any
 
-import numpy as np
+from scipy.stats import t as student_t
 
 from app.engine.entities import normalize_process
 from app.engine.types import Evidence
 
 ASSOCIATION_RR_THRESHOLD = 2.0
 MIN_EXPOSED = 3
+MIN_ENTITIES = 3
+DAY_PARTS = 4  # six-hour blocks
 
 
 def mechanistic_link(a: Evidence, b: Evidence) -> str | None:
@@ -53,14 +62,30 @@ class AssociationResult:
     type_a: str
     type_b: str
     rr_crude: float | None
-    rr_mh: float | None
+    rr_mh: float | None        # adjusted within entity and part of the day
+    ci_low: float | None       # 95 % interval, entities as the independent units
+    ci_high: float | None
+    rr_backward: float | None  # placebo: the same ratio for "preceded by"
+    e_value: float | None      # for the interval limit closest to 1
+    entities: int
     exposed: int
     exposed_with_outcome: int
     unexposed: int
     unexposed_with_outcome: int
 
+    @property
+    def supported(self) -> bool:
+        return (self.rr_mh is not None and self.rr_mh >= ASSOCIATION_RR_THRESHOLD
+                and self.ci_low is not None and self.ci_low > 1.0
+                and (self.rr_backward is None or self.rr_mh > self.rr_backward))
+
     def as_dict(self) -> dict[str, Any]:
         return {k: (round(v, 3) if isinstance(v, float) else v) for k, v in self.__dict__.items()}
+
+
+def e_value(rr: float) -> float:
+    """VanderWeele & Ding (2017): the minimum risk ratio an unmeasured confounder needs with both events."""
+    return rr + math.sqrt(rr * (rr - 1)) if rr > 1 else 1.0
 
 
 class AssociationModel:
@@ -80,46 +105,59 @@ class AssociationModel:
             evs.sort(key=lambda e: e.ts)
             for e in evs:
                 self.type_times[(key, e.event_type)].append(e.ts)
-        counts = np.array([len(v) for v in self.by_entity.values()] or [0])
-        self.cuts = np.quantile(counts, [1 / 3, 2 / 3]) if len(counts) > 2 else np.array([0, 0])
         self._cache: dict[tuple[str, str], AssociationResult] = {}
 
-    def _stratum(self, n: int) -> int:
-        return int(np.searchsorted(self.cuts, n, side="right"))
+    def _tables(self, type_a: str, type_b: str, backward: bool) -> dict[tuple[str, int], list[int]]:
+        """Per entity and part of the day: exposed with/without the outcome, unexposed with/without it."""
+        tables: dict[tuple[str, int], list[int]] = defaultdict(lambda: [0, 0, 0, 0])
+        for ent, evs in self.by_entity.items():
+            bt = self.type_times.get((ent, type_b), [])
+            for e in evs:
+                if e.event_type == type_b and type_a != type_b:
+                    continue  # outcome events are not units
+                if backward:
+                    i = bisect_left(bt, e.ts) - 1
+                    hit = i >= 0 and bt[i] >= e.ts - self.window
+                else:
+                    i = bisect_right(bt, e.ts)
+                    hit = i < len(bt) and bt[i] <= e.ts + self.window
+                part = int(e.ts % 86400 // (86400 / DAY_PARTS))
+                tables[(ent, part)][(0 if hit else 1) if e.event_type == type_a else (2 if hit else 3)] += 1
+        return tables
+
+    @staticmethod
+    def _adjusted(tables: dict[tuple[str, int], list[int]]) -> tuple[float, float | None, float | None, int]:
+        """Mantel-Haenszel risk ratio with a cluster-robust interval (entities are the clusters)."""
+        num: dict[str, float] = defaultdict(float)
+        den: dict[str, float] = defaultdict(float)
+        for (ent, _), (a, b, c, d) in tables.items():
+            if (a + b) and (c + d):  # only strata with both kinds of activity carry information
+                num[ent] += a * (c + d) / (a + b + c + d)
+                den[ent] += c * (a + b) / (a + b + c + d)
+        n, d = sum(num.values()) + 0.5, sum(den.values()) + 0.5
+        k = len(num)
+        if k < MIN_ENTITIES:
+            return n / d, None, None, k
+        # half a pseudo-event on each side keeps the ratio finite; it counts as sampling noise too
+        var = sum((num[e] / n - den[e] / d) ** 2 for e in num) * k / (k - 1) + 0.25 / n ** 2 + 0.25 / d ** 2
+        margin = float(student_t.ppf(0.975, k - 1)) * math.sqrt(var)
+        return n / d, n / d * math.exp(-margin), n / d * math.exp(margin), k
 
     def association(self, type_a: str, type_b: str) -> AssociationResult:
         key = (type_a, type_b)
         if key in self._cache:
             return self._cache[key]
-        strata = defaultdict(lambda: [0, 0, 0, 0])  # a, b, c, d
-        for ent, evs in self.by_entity.items():
-            s = strata[self._stratum(len(evs))]
-            bt = self.type_times.get((ent, type_b), [])
-            for e in evs:
-                if e.event_type == type_b and type_a != type_b:
-                    continue  # outcome events are not units
-                i = bisect_right(bt, e.ts)
-                hit = i < len(bt) and bt[i] <= e.ts + self.window
-                exposed = e.event_type == type_a
-                idx = (0 if hit else 1) if exposed else (2 if hit else 3)
-                s[idx] += 1
-        A = sum(v[0] for v in strata.values()); B = sum(v[1] for v in strata.values())
-        C = sum(v[2] for v in strata.values()); D = sum(v[3] for v in strata.values())
-        rr_crude = None
+        tables = self._tables(type_a, type_b, backward=False)
+        A, B, C, D = (sum(t[i] for t in tables.values()) for i in range(4))
+        rr_crude = rr = low = high = back = None
+        entities = 0
         if A + B >= MIN_EXPOSED and C + D > 0:
-            r0 = (C + 0.5) / (C + D + 1)
-            rr_crude = ((A + 0.5) / (A + B + 1)) / r0
-        num = den = 0.0
-        for a, b, c, d in strata.values():
-            n = a + b + c + d
-            if n == 0:
-                continue
-            num += a * (c + d) / n
-            den += c * (a + b) / n
-        rr_mh = None
-        if A + B >= MIN_EXPOSED:
-            rr_mh = (num + 0.5) / (den + 0.5)
-        res = AssociationResult(type_a, type_b, rr_crude, rr_mh, A + B, A, C + D, C)
+            rr_crude = ((A + 0.5) / (A + B + 1)) / ((C + 0.5) / (C + D + 1))
+            rr, low, high, entities = self._adjusted(tables)
+            if rr >= ASSOCIATION_RR_THRESHOLD:
+                back = self._adjusted(self._tables(type_a, type_b, backward=True))[0]
+        res = AssociationResult(type_a, type_b, rr_crude, rr, low, high, back,
+                                e_value(low) if low is not None else None, entities, A + B, A, C + D, C)
         self._cache[key] = res
         return res
 
@@ -131,10 +169,12 @@ def grade_link(a: Evidence, b: Evidence, model: AssociationModel | None) -> tupl
         return "mechanistic", f"Recorded mechanism: {mech}.", {"mechanism": mech}
     if model is not None and a.event_type != b.event_type:
         assoc = model.association(a.event_type, b.event_type)
-        if assoc.rr_mh is not None and assoc.rr_mh >= ASSOCIATION_RR_THRESHOLD:
+        if assoc.supported:
             return ("associational",
-                    f"Observational association: '{b.event_type}' follows '{a.event_type}' for the same entity "
-                    f"{assoc.rr_mh:.1f}x as often as it follows other activity (Mantel-Haenszel adjusted; "
-                    f"n_exposed={assoc.exposed}). Not proof of causation.",
+                    f"Observational association: '{b.event_type}' follows '{a.event_type}' {assoc.rr_mh:.1f}x as often as it "
+                    f"follows other activity of the same user or device at the same time of day (95 % interval "
+                    f"{assoc.ci_low:.1f}-{assoc.ci_high:.1f}, {assoc.entities} entities, this case excluded). An unmeasured "
+                    f"common cause would need a risk ratio of {assoc.e_value:.1f} with both to explain it. "
+                    "Not proof of causation.",
                     {"association": assoc.as_dict()})
     return "temporal_only", "Linked only by temporal order and shared entities; no causal inference is made.", {}

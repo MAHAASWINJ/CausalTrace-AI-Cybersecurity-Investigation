@@ -192,6 +192,10 @@ def evidence_entities(ev: Evidence) -> dict[str, str]:
         keys["file"] = f"file:{ev.file_path.replace(chr(92), '/').lower()}"
     if ev.resource:
         keys["resource"] = f"resource:{ev.resource.lower()}"
+        if ev.event_type == "account_change" and ev.resource.lower().startswith("user:"):
+            target = normalize_user(ev.resource[5:])  # links the change to the account's own activity
+            if target:
+                keys["target_user"] = f"user:{target[0]}"
     if ev.session_id:
         keys["session"] = f"session:{ev.session_id}"
     return keys

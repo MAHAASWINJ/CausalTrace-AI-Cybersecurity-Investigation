@@ -16,6 +16,12 @@ incomplete           multi_stage with missing log sources, missing fields and
 contradictory        multi_stage with endpoint clock skew, duplicate
                      forwarding, a firewall/endpoint outcome conflict and a
                      device-IP mapping conflict
+stolen_credentials   valid credentials of several users used from one workstation
+ransomware           recovery disabled, logs cleared, then mass file encryption
+persistence          a taken-over account creates a new account and uses it
+insider              an employee copies sensitive files from the own device to outside
+evasive              an intrusion made to avoid the templates: no guessing, renamed
+                     tools, slow pace, transfer in pieces over port 443
 combined             background + suspicious_auth + multi_stage on different users
 """
 from __future__ import annotations
@@ -25,7 +31,8 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-SCENARIOS = ("normal", "suspicious_auth", "multi_stage", "incomplete", "contradictory", "combined")
+SCENARIOS = ("normal", "suspicious_auth", "multi_stage", "incomplete", "contradictory", "combined",
+             "stolen_credentials", "ransomware", "persistence", "insider", "evasive")
 
 TRUE_HYPOTHESIS = {
     "normal": None,
@@ -33,6 +40,11 @@ TRUE_HYPOTHESIS = {
     "multi_stage": "multi_stage_intrusion",
     "incomplete": "multi_stage_intrusion",
     "contradictory": "multi_stage_intrusion",
+    "stolen_credentials": "stolen_credentials",
+    "ransomware": "ransomware",
+    "persistence": "account_persistence",
+    "insider": "insider_data_theft",
+    "evasive": "multi_stage_intrusion",
 }
 
 FIRST = ["alice", "bob", "carol", "david", "erin", "frank", "grace", "heidi", "ivan", "judy", "kevin", "laura",
@@ -306,6 +318,101 @@ class _Gen:
         stages["exfiltration"] = exf
         return stages
 
+    # -- further incidents: each returns its records --------------------
+    def stolen_credentials(self, attacker: Person, inc: str, t0: datetime) -> list[dict[str, Any]]:
+        r, out, t = self.rng, [], t0
+        hosts = [p.device for p in self.people if p is not attacker] + sorted(SERVERS)
+        for person in r.sample([p for p in self.people if p is not attacker], k=r.randint(4, 8)):
+            for host in r.sample(hosts, k=r.randint(1, 3)):
+                t += timedelta(minutes=r.uniform(1, 15))
+                out.append(self.emit(t, "login_success", source="auth", user=person.name, src_ip=attacker.ip, device=host,
+                                     outcome="success", session_id=self.sid(), malicious=True, incident=inc,
+                                     stage="credential_use", message="Network logon"))
+        return out
+
+    def ransomware(self, victim: Person, inc: str, t0: datetime) -> list[dict[str, Any]]:
+        r, t = self.rng, t0
+        mark = {"malicious": True, "incident": inc, "outcome": "success", "user": victim.name}
+        out = [self.emit(t, "login_success", source="auth", src_ip=VPN_POOL_IP, device="srv-file01", session_id=self.sid(),
+                         stage="access", message="Remote interactive logon (RDP)", **mark)]
+        commands = [r.choice(["vssadmin.exe delete shadows /all /quiet", "wbadmin delete catalog -quiet",
+                              "bcdedit /set {default} recoveryenabled no"])]
+        if r.random() < 0.6:
+            commands.append(r.choice(["wevtutil.exe cl Security", "sc.exe stop WinDefend"]))
+        for c in commands:
+            t += timedelta(minutes=r.uniform(1, 5))
+            out.append(self.emit(t, "process_start", source="endpoint", device="srv-file01", process=c,
+                                 parent_process="cmd.exe", stage="preparation", **mark))
+        ext = r.choice([".locked", ".encrypted", ".a7x", ".k3z9"])  # half of the runs use an unknown extension
+        for i in range(r.randint(40, 90)):
+            t += timedelta(seconds=r.uniform(0.5, 5))
+            out.append(self.emit(t, "file_modify", source="endpoint", device="srv-file01", resource="srv-file01",
+                                 file_path=f"/shares/{r.choice(DEPTS)}/doc_{i}.docx{ext}", action="write",
+                                 stage="encryption", **mark))
+        return out
+
+    def persistence(self, victim: Person, inc: str, t0: datetime) -> list[dict[str, Any]]:
+        r, t = self.rng, t0
+        new = r.choice(["svc_update", "helpdesk2", "backup_adm", "sqlsvc1"])
+        mark = {"malicious": True, "incident": inc, "outcome": "success"}
+        out = [self.emit(t, "login_success", source="auth", user=victim.name, src_ip=ATTACKER_IP, device="vpn-gw01",
+                         session_id=self.sid(), stage="access", message="VPN sign-in", **mark)]
+        t += timedelta(minutes=r.uniform(3, 20))
+        out.append(self.emit(t, "account_change", source="auth", user=victim.name, device="dc01", src_ip=VPN_POOL_IP,
+                             action="create_user", resource=f"user:{new}", stage="account_created",
+                             message=f"User account {new} created", **mark))
+        for host in r.sample(sorted(SERVERS), k=r.randint(2, 4)):
+            t += timedelta(minutes=r.uniform(5, 60))
+            out.append(self.emit(t, "login_success", source="auth", user=new, src_ip=VPN_POOL_IP, device=host,
+                                 session_id=self.sid(), stage="account_used", message="Network logon", **mark))
+        return out
+
+    def insider(self, person: Person, inc: str, t0: datetime) -> list[dict[str, Any]]:
+        r, t = self.rng, t0
+        mark = {"malicious": True, "incident": inc, "device": person.device}
+        out = []
+        for _ in range(r.randint(20, 45)):
+            t += timedelta(seconds=r.uniform(5, 40))
+            out.append(self.emit(t, "file_access", source="endpoint", user=person.name, src_ip=person.ip,
+                                 resource="srv-file01", file_path=f"/shares/legal/confidential_{r.randint(1, 900)}.pdf",
+                                 action="read", outcome="success", stage="collection", **mark))
+        t += timedelta(minutes=r.uniform(3, 20))
+        if r.random() < 0.5:
+            for i in range(r.randint(3, 8)):
+                out.append(self.emit(t + timedelta(seconds=10 * i), "file_modify", source="endpoint", user=person.name,
+                                     file_path=f"E:/backup/archive_{i}.zip", action="write", outcome="success",
+                                     stage="removal", **mark))
+        else:
+            out.append(self.emit(t, "network_connection", source="network", src_ip=person.ip,
+                                 dst_ip=f"192.0.2.{r.randint(1, 254)}", dst_port=443, bytes_out=int(r.uniform(8e7, 6e8)),
+                                 outcome="allowed", stage="removal", **mark))
+        return out
+
+    def evasive(self, victim: Person, inc: str, t0: datetime) -> list[dict[str, Any]]:
+        r, t = self.rng, t0
+        mark = {"malicious": True, "incident": inc, "outcome": "success", "user": victim.name}
+        tool = f"{r.choice(['update', 'sync', 'svc', 'agent'])}{r.randint(10, 99)}.exe"
+        out = [self.emit(t, "login_success", source="auth", src_ip=ATTACKER_IP, device="vpn-gw01", session_id=self.sid(),
+                         stage="initial_access", message="VPN sign-in", **mark)]
+        t += timedelta(minutes=r.uniform(20, 60))
+        out.append(self.emit(t, "process_start", source="endpoint", device=victim.device, process=tool,
+                             parent_process="explorer.exe", stage="execution", **mark))
+        for host in ("srv-db01", "srv-file01"):
+            t += timedelta(minutes=r.uniform(20, 70))
+            out.append(self.emit(t, "login_success", source="auth", src_ip=victim.ip, device=host, session_id=self.sid(),
+                                 stage="lateral_movement", message="Network logon", **mark))
+        for _ in range(r.randint(8, 14)):
+            t += timedelta(minutes=r.uniform(1, 5))
+            out.append(self.emit(t, "file_access", source="endpoint", device="srv-file01", src_ip=victim.ip,
+                                 resource="srv-file01", file_path=f"/shares/engineering/design_{r.randint(1, 400)}.docx",
+                                 action="read", stage="collection", **mark))
+        for _ in range(r.randint(4, 7)):  # pieces that stay below the size of a conspicuous transfer
+            t += timedelta(minutes=r.uniform(5, 20))
+            out.append(self.emit(t, "network_connection", source="network", device="srv-file01", src_ip="10.0.5.10",
+                                 dst_ip=C2_IP, dst_port=443, bytes_out=int(r.uniform(1e6, 9e6)), outcome="allowed",
+                                 malicious=True, incident=inc, stage="exfiltration"))
+        return out
+
 
 def generate(scenario: str, seed: int = 42, days: int = 3, n_users: int = 20,
              start: datetime | None = None) -> GeneratedDataset:
@@ -340,6 +447,11 @@ def generate(scenario: str, seed: int = 42, days: int = 3, n_users: int = 20,
             notes = _inject_contradictions(g, stages, victim)
         recs = [x for s in stages.values() for x in s if x in g.records]
         add_truth(inc, "multi_stage_intrusion", recs, victim, notes)
+
+    if scenario in ("stolen_credentials", "ransomware", "persistence", "insider", "evasive"):
+        inc = f"INC-{seed}-{scenario[:4].upper()}"
+        recs = getattr(g, scenario)(victims[0], inc, g.incident_time())
+        add_truth(inc, TRUE_HYPOTHESIS[scenario], recs, victims[0])
 
     g.records.sort(key=lambda x: x["timestamp"])
     truth["n_records"] = len(g.records)

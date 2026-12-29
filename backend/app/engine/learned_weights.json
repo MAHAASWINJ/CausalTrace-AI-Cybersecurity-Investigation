@@ -1,0 +1,61 @@
+{
+  "fitted_at": "2026-12-29",
+  "training": "synthetic scenarios",
+  "scenarios": [
+    "contradictory",
+    "evasive",
+    "incomplete",
+    "insider",
+    "multi_stage",
+    "normal",
+    "persistence",
+    "ransomware",
+    "stolen_credentials",
+    "suspicious_auth"
+  ],
+  "seeds": [
+    301,
+    312
+  ],
+  "n_cases": 120,
+  "penalty": 3.0,
+  "cross_validated_balanced_accuracy": {
+    "0.3": 0.9028,
+    "1.0": 0.9444,
+    "3.0": 0.9352,
+    "10.0": 0.838,
+    "30.0": 0.7917
+  },
+  "expert_balanced_accuracy": 0.8009,
+  "beta": {
+    "intercept": -3.8502,
+    "coverage": 1.6615,
+    "support": 2.0663,
+    "temporal": 1.1783,
+    "entity": 1.1545,
+    "anomaly": 0.2804,
+    "explain": 3.6589,
+    "contradiction": 2.6968,
+    "missing": 1.2462,
+    "min_stages": 1.383
+  },
+  "priors": {
+    "malicious": 0.0,
+    "benign": -0.4507,
+    "data_quality": -0.4198
+  },
+  "calibration": {
+    "malicious": [
+      2.0863,
+      0.0
+    ],
+    "benign": [
+      0.6117,
+      2.8953
+    ],
+    "data_quality": [
+      0.9715,
+      -3.2595
+    ]
+  }
+}

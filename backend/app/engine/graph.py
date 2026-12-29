@@ -36,7 +36,7 @@ from app.engine.reliability import evidential_weight
 from app.engine.types import Evidence, Relationship, ReliabilityResult
 
 ENTITY_WEIGHTS = {"session": 1.0, "user": 1.0, "device": 0.9, "src_ip": 0.8, "process": 0.7, "dst_ip": 0.6,
-                  "file": 0.5, "resource": 0.4}
+                  "file": 0.5, "resource": 0.4, "target_user": 1.0}
 TS_TOLERANCE = {"exact": 2.0, "assumed_utc": 60.0, "coarse": 300.0, "skewed": 900.0, "missing": 3600.0}
 
 PROGRESSION = {
@@ -50,6 +50,8 @@ PROGRESSION = {
     ("process_start", "privilege_change"): 0.9,
     ("process_start", "process_start"): 0.5,
     ("privilege_change", "login_success"): 0.8,
+    ("login_success", "account_change"): 0.7,
+    ("account_change", "login_success"): 0.9,
     ("privilege_change", "process_start"): 0.7,
     ("file_access", "file_access"): 0.6,
     ("file_access", "network_connection"): 0.8,

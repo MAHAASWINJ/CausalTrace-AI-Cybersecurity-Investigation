@@ -25,6 +25,11 @@ const SCENARIOS = [
   ["multi_stage", "Multi-stage incident"],
   ["incomplete", "Incomplete evidence"],
   ["contradictory", "Contradictory evidence"],
+  ["stolen_credentials", "Stolen credentials used from one computer"],
+  ["ransomware", "Ransomware"],
+  ["persistence", "New account created to keep access"],
+  ["insider", "Data theft by an insider"],
+  ["evasive", "Stealthy intrusion that hides its traces"],
 ] as const;
 
 /** Map the phase-local count onto one 0-100 bar (validation, saving and entity extraction take similar time). */

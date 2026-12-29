@@ -1,17 +1,14 @@
 """Investigations, temporal evidence graph, hypotheses and the counterfactual lab."""
 from __future__ import annotations
 
-from datetime import UTC, datetime
-
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session, selectinload
 
-from app.core.database import get_db, session_scope
+from app.core.database import get_db
 from app.core.deps import require_analyst, require_viewer
 from app.engine import counterfactual as cf
 from app.models import (
-    AnalysisJob,
     CounterfactualExperiment,
     EvidenceReliability,
     Hypothesis,
@@ -32,6 +29,7 @@ from app.schemas import (
 )
 from app.services import investigation_service as svc
 from app.services.audit_service import audit
+from app.services.job_queue import enqueue
 
 router = APIRouter(prefix="/investigations", tags=["investigations"])
 
@@ -153,32 +151,14 @@ def expand(inv_id: int, body: ExpandRequest, request: Request, user: User = Depe
     return {"suggestions": suggestions, "added": added}
 
 
-def _reconstruct_job(job_id: int, inv_id: int) -> None:
-    with session_scope() as db:
-        job = db.get(AnalysisJob, job_id)
-        job.status, job.started_at = "running", datetime.now(UTC)
-        db.commit()
-        try:
-            job.result = svc.reconstruct_investigation(db, db.get(Investigation, inv_id))
-            job.status = "completed"
-        except Exception as exc:
-            db.rollback()
-            job = db.get(AnalysisJob, job_id)
-            job.status, job.error = "failed", str(exc)[:2000]
-        job.finished_at = datetime.now(UTC)
-
-
 @router.post("/{inv_id}/reconstruct")
-def reconstruct(inv_id: int, request: Request, background: BackgroundTasks, body: ReconstructRequest | None = None,
+def reconstruct(inv_id: int, request: Request, body: ReconstructRequest | None = None,
                 user: User = Depends(require_analyst), db: Session = Depends(get_db)) -> dict:
     inv = _get(db, inv_id)
     audit(db, "investigation.reconstruct", user_id=user.id, request=request, resource_type="investigation",
           resource_id=inv.id)
     if body and body.background:
-        job = AnalysisJob(job_type="reconstruction", params={"investigation_id": inv.id}, created_by=user.id)
-        db.add(job)
-        db.commit()
-        background.add_task(_reconstruct_job, job.id, inv.id)
+        job = enqueue(db, "reconstruction", {"investigation_id": inv.id}, user.id)
         return {"job_id": job.id, "status": "queued"}
     try:
         return svc.reconstruct_investigation(db, inv)

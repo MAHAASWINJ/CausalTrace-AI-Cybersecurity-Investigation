@@ -24,6 +24,7 @@ os.environ.update({
     "RATE_LIMIT_PER_MINUTE": "100000",
     "AUTH_RATE_LIMIT_PER_MINUTE": "100000",
     "DEFAULT_REGISTRATION_ROLE": "analyst",
+    "JOB_EMBEDDED_WORKER": "false",  # tests run queued jobs explicitly, see run_jobs
 })
 
 import pytest  # noqa: E402
@@ -74,6 +75,16 @@ def register_and_login(client: TestClient, role: str | None = None, email: str |
 
 def hdr(h: dict) -> dict:
     return {k: v for k, v in h.items() if not k.startswith("_")}
+
+
+def run_jobs() -> int:
+    """Run every waiting job, as a worker process would."""
+    from app.services.job_queue import run_next
+
+    n = 0
+    while run_next("test-worker"):
+        n += 1
+    return n
 
 
 @pytest.fixture

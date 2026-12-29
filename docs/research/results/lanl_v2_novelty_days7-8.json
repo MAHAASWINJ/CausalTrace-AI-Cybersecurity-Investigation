@@ -1,0 +1,188 @@
+{
+  "dataset": "LANL Comprehensive Multi-Source Cyber-Security Events (auth.txt, redteam.txt)",
+  "setup": {
+    "train_day": 7,
+    "test_day": 8,
+    "users": "all red-team users + 5% hash sample",
+    "alert_rate": 0.0005,
+    "attack_source_computers_on_test_day": 1
+  },
+  "novelty": {
+    "tuning_users": {
+      "events": 433136,
+      "attacks": 161,
+      "alerts": 1511,
+      "attacks_found": 161,
+      "precision": 0.1066,
+      "recall": 1.0,
+      "alert_groups": 163,
+      "attack_groups": 15,
+      "attack_groups_in_top_10": 9,
+      "roc_auc": 0.9997,
+      "pr_auc": 0.4809,
+      "pr_auc_random": 0.000372,
+      "attacks_in_top_100": 54,
+      "attacks_in_top_1000": 159,
+      "attacks_in_top_10000": 161
+    },
+    "heldout_users": {
+      "events": 247169,
+      "attacks": 100,
+      "alerts": 770,
+      "attacks_found": 98,
+      "precision": 0.1273,
+      "recall": 0.98,
+      "alert_groups": 155,
+      "attack_groups": 15,
+      "attack_groups_in_top_10": 10,
+      "roc_auc": 0.9998,
+      "pr_auc": 0.6155,
+      "pr_auc_random": 0.000405,
+      "attacks_in_top_100": 60,
+      "attacks_in_top_1000": 99,
+      "attacks_in_top_10000": 100
+    }
+  },
+  "novelty_fair_sample": {
+    "red_team_users_kept": 1,
+    "draws": [
+      {
+        "events": 453523,
+        "attacks": 10,
+        "alerts": 1334,
+        "attacks_found": 10,
+        "precision": 0.0075,
+        "recall": 1.0,
+        "alert_groups": 210,
+        "attack_groups": 3,
+        "attack_groups_in_top_10": 2,
+        "roc_auc": 0.9994,
+        "pr_auc": 0.093,
+        "pr_auc_random": 2.2e-05,
+        "attacks_in_top_100": 4,
+        "attacks_in_top_1000": 9,
+        "attacks_in_top_10000": 10
+      },
+      {
+        "events": 452799,
+        "attacks": 4,
+        "alerts": 1173,
+        "attacks_found": 1,
+        "precision": 0.0009,
+        "recall": 0.25,
+        "alert_groups": 173,
+        "attack_groups": 1,
+        "attack_groups_in_top_10": 0,
+        "roc_auc": 0.994,
+        "pr_auc": 0.0011,
+        "pr_auc_random": 9e-06,
+        "attacks_in_top_100": 0,
+        "attacks_in_top_1000": 1,
+        "attacks_in_top_10000": 4
+      },
+      {
+        "events": 451552,
+        "attacks": 1,
+        "alerts": 1169,
+        "attacks_found": 1,
+        "precision": 0.0009,
+        "recall": 1.0,
+        "alert_groups": 173,
+        "attack_groups": 1,
+        "attack_groups_in_top_10": 0,
+        "roc_auc": 0.9991,
+        "pr_auc": 0.0026,
+        "pr_auc_random": 2e-06,
+        "attacks_in_top_100": 0,
+        "attacks_in_top_1000": 1,
+        "attacks_in_top_10000": 1
+      },
+      {
+        "events": 451552,
+        "attacks": 1,
+        "alerts": 1169,
+        "attacks_found": 1,
+        "precision": 0.0009,
+        "recall": 1.0,
+        "alert_groups": 173,
+        "attack_groups": 1,
+        "attack_groups_in_top_10": 0,
+        "roc_auc": 0.9991,
+        "pr_auc": 0.0026,
+        "pr_auc_random": 2e-06,
+        "attacks_in_top_100": 0,
+        "attacks_in_top_1000": 1,
+        "attacks_in_top_10000": 1
+      },
+      {
+        "events": 452497,
+        "attacks": 7,
+        "alerts": 1175,
+        "attacks_found": 7,
+        "precision": 0.006,
+        "recall": 1.0,
+        "alert_groups": 173,
+        "attack_groups": 2,
+        "attack_groups_in_top_10": 1,
+        "roc_auc": 0.9997,
+        "pr_auc": 0.1911,
+        "pr_auc_random": 1.5e-05,
+        "attacks_in_top_100": 5,
+        "attacks_in_top_1000": 7,
+        "attacks_in_top_10000": 7
+      }
+    ]
+  },
+  "hypotheses": {
+    "attack_cases": 15,
+    "attack_cases_explained_as_malicious": 15,
+    "attack_cases_malicious_at_50_percent_site_probability": 11,
+    "attack_top_hypotheses": {
+      "stolen_credentials": 11,
+      "credential_compromise": 1,
+      "lateral_movement": 2,
+      "multi_stage_intrusion": 1
+    },
+    "benign_cases": 60,
+    "benign_cases_explained_as_malicious": 31,
+    "benign_cases_malicious_at_50_percent_site_probability": 3,
+    "benign_top_hypotheses": {
+      "lateral_movement": 22,
+      "None": 29,
+      "stolen_credentials": 3,
+      "multi_stage_intrusion": 6
+    },
+    "calibrated_probability": {
+      "n": 131,
+      "brier": 0.4238,
+      "ece": 0.4004
+    },
+    "confidence_score": {
+      "n": 131,
+      "brier": 0.3621,
+      "ece": 0.3042
+    },
+    "site_calibrated_probability": {
+      "n": 131,
+      "brier": 0.2474,
+      "ece": 0.1014
+    }
+  },
+  "isolation_forest_heldout_users": {
+    "events": 247169,
+    "attacks": 100,
+    "alerts": 9534,
+    "attacks_found": 100,
+    "precision": 0.0105,
+    "recall": 1.0,
+    "alert_groups": 1309,
+    "attack_groups": 15,
+    "attack_groups_in_top_10": 0,
+    "roc_auc": 0.9927,
+    "pr_auc": 0.0272,
+    "pr_auc_random": 0.000405,
+    "attacks_in_top_100": 0,
+    "attacks_in_top_1000": 18,
+    "attacks_in_top_10000": 100
+  }
+}

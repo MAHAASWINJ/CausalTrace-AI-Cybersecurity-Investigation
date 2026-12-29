@@ -23,6 +23,7 @@ backend/*.db
 *.db-wal
 *.db-shm
 ml-models/*.joblib
+ml-models/embeddings/
 datasets/generated/
 
 # Node / frontend

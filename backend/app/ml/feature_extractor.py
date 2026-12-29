@@ -15,7 +15,8 @@ import numpy as np
 import pandas as pd
 
 from app.engine.entities import is_private_ip
-from app.services.preprocessing_service import COMMON_PORTS, SUSPICIOUS_PROCESS
+from app.ml.novelty import NOVELTY_FEATURES, VOLUME_FEATURES, novelty_features
+from app.services.preprocessing_service import COMMON_PORTS, LOG_TAMPER, RECOVERY_INHIBIT, SUSPICIOUS_PROCESS
 
 NUMERIC_FEATURES = [
     "hour_deviation", "off_hours", "user_fail_1h", "ip_fail_1h", "user_success_24h", "user_unique_ips_24h",
@@ -26,7 +27,9 @@ NUMERIC_FEATURES = [
 CATEGORICAL_FEATURES = ["event_type", "source"]
 
 FEATURE_SETS: dict[str, tuple[list[str], list[str]]] = {
-    # Full behavioural + contextual model (default)
+    # Default: the full model, with logons scored by relationship novelty instead (see novelty.py)
+    "hybrid": (NUMERIC_FEATURES, CATEGORICAL_FEATURES),
+    # Full behavioural + contextual model
     "full": (NUMERIC_FEATURES, CATEGORICAL_FEATURES),
     # Context-free per-event attributes only (ablation baseline)
     "basic": (["off_hours", "privilege_indicator", "unusual_port", "bytes_out_log", "external_ip",
@@ -55,6 +58,8 @@ FEATURE_DESCRIPTIONS = {
     "user_device_rarity": "rarity of this user/device pairing",
     "suspicious_process": "process command line matches a living-off-the-land pattern",
     "timestamp_missing": "timestamp missing or unparseable",
+    **NOVELTY_FEATURES,
+    **VOLUME_FEATURES,
 }
 
 PRIV_PROCESSES = ("net.exe localgroup", "net1.exe", "sudo ", "runas", "whoami /priv", "add-localgroupmember")
@@ -124,7 +129,8 @@ def _grouped(df: pd.DataFrame, key: str, fn) -> np.ndarray:
 def extract_features(df: pd.DataFrame) -> pd.DataFrame:
     """Return a feature frame aligned with ``df`` (same order), indexed by event id."""
     if df.empty:
-        return pd.DataFrame(columns=NUMERIC_FEATURES + CATEGORICAL_FEATURES)
+        return pd.DataFrame(columns=NUMERIC_FEATURES + CATEGORICAL_FEATURES + list(NOVELTY_FEATURES) + list(VOLUME_FEATURES))
+    novelty = novelty_features(df)
     df = df.copy()
     df["timestamp_missing"] = df["timestamp"].isna().astype(float)
     # Missing timestamps are imputed with the previous known time (record order) for windowing only.
@@ -164,6 +170,11 @@ def extract_features(df: pd.DataFrame) -> pd.DataFrame:
     df["_entity"] = ent
     feats["entity_rate_1h"] = wc("_entity", np.ones(len(df), dtype=bool), H)
 
+    # Only the file events themselves carry the count, so the volume does not mark unrelated events of the account.
+    for name, kind in (("file_reads_1h", "file_access"), ("file_writes_1h", "file_modify")):
+        of_kind = (et == kind).to_numpy()
+        feats[name] = wc("_entity", of_kind, H) * of_kind
+
     text = (df["process"].fillna("") + " " + df["message"].fillna("")).str.lower()
     feats["privilege_indicator"] = (
         et.isin(["privilege_change", "account_change"]) | text.apply(lambda s: any(p in s for p in PRIV_PROCESSES))
@@ -187,9 +198,11 @@ def extract_features(df: pd.DataFrame) -> pd.DataFrame:
     feats["user_ip_rarity"] = pair_rarity("user", "src_ip")
     feats["user_device_rarity"] = pair_rarity("user", "device")
     feats["suspicious_process"] = text.apply(lambda s: float(bool(SUSPICIOUS_PROCESS.search(s)))).to_numpy()
+    feats["sabotage_command"] = text.apply(
+        lambda s: float(bool(RECOVERY_INHIBIT.search(s) or LOG_TAMPER.search(s)))).to_numpy()
     feats["timestamp_missing"] = df["timestamp_missing"].to_numpy()
     feats["event_type"] = et.to_numpy()
     feats["source"] = df["source"].astype(str).to_numpy()
     feats.index = df["id"].to_numpy()
     feats.index.name = "event_id"
-    return feats
+    return feats.join(novelty)

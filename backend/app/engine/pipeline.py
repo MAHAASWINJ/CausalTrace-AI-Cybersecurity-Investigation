@@ -3,12 +3,13 @@ from __future__ import annotations
 
 import time
 from dataclasses import dataclass, field
+from typing import Any
 
 import networkx as nx
 
 from app.engine.causal import AssociationModel
 from app.engine.graph import GraphConfig, PairScore, build_graph
-from app.engine.hypotheses import AnalysisContext, HypothesisConfig, score_hypotheses
+from app.engine.hypotheses import AnalysisContext, HypothesisConfig, score_hypotheses, unexplained_activity
 from app.engine.profiles import Profile, build_profile
 from app.engine.reliability import ReliabilityConfig, compute_reliability
 from app.engine.types import Evidence, HypothesisResult, Relationship, ReliabilityResult
@@ -45,6 +46,7 @@ class Reconstruction:
                                self.profile, self.association, config or self._hcfg)
 
     _hcfg: HypothesisConfig = field(default_factory=HypothesisConfig)
+    unexplained: dict[str, Any] = field(default_factory=dict)
 
 
 def reconstruct(
@@ -62,7 +64,9 @@ def reconstruct(
     t0 = time.perf_counter()
     # Habitual-behaviour checks are leave-day-out (see profiles.py), so the full history is used.
     profile = profile or build_profile(history)
-    association = association or AssociationModel(history, window=3600)
+    if association is None:
+        case = {e.id for e in items}  # an incident must not serve as evidence of its own regularities
+        association = AssociationModel([e for e in history if e.id not in case], window=3600)
     t["profiles"] = (time.perf_counter() - t0) * 1000
     t0 = time.perf_counter()
     rel = compute_reliability(items, context=history, profile=profile, entity_confidence=entity_confidence,
@@ -77,4 +81,5 @@ def reconstruct(
     t["hypotheses"] = (time.perf_counter() - t0) * 1000
     rec = Reconstruction(items, rel, G, rels, pairs, hyps, profile, association, {k: round(v, 2) for k, v in t.items()})
     rec._hcfg = cfg.hypotheses
+    rec.unexplained = unexplained_activity(ctx, hyps)
     return rec

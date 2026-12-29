@@ -4,6 +4,7 @@ import io
 import json
 
 from app.services.preprocessing_service import RecordRejected, normalize_record, parse_timestamp
+from tests.conftest import run_jobs
 
 CSV = (
     "event_id,timestamp,event_type,user,src_ip,device,outcome,source\n"
@@ -122,7 +123,9 @@ def test_background_upload_reports_progress_and_report(client, analyst):
     assert r.status_code == 201, r.text
     body = r.json()
     assert body["dataset"]["status"] == "processing" and body["job_id"]
-    # TestClient runs background tasks before returning, so the job has finished here.
+    waiting = client.get(f"/api/v1/datasets/jobs/{body['job_id']}", headers=analyst).json()
+    assert waiting["status"] == "queued" and waiting["progress"] == {"phase": "queued", "done": 0, "total": 450}
+    assert run_jobs() == 1
     job = client.get(f"/api/v1/datasets/jobs/{body['job_id']}", headers=analyst).json()
     assert job["status"] == "completed", job
     assert job["report"]["accepted"] == 450 and job["dataset"]["record_count"] == 450

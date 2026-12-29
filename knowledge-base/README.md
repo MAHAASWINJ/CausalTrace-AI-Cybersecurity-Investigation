@@ -6,6 +6,7 @@ them; always consult the authoritative source (MITRE ATT&CK, NIST CSRC, NVD) for
 * `mitre/` – ATT&CK technique summaries (technique IDs and names match ATT&CK; text is paraphrased)
 * `nist/` – summaries of NIST incident-handling and logging guidance
 * `cve/` – public CVE summaries
+* `guides/` – short triage guides written for this project
 * `policy/` – a fictional organisational policy for "Example Corp"
 * `samples/` – a deliberately *poisoned* document used to test prompt-injection detection
 

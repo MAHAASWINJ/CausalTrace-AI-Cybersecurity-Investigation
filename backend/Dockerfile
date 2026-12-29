@@ -19,6 +19,10 @@ COPY backend/ ./
 COPY knowledge-base/ /app/knowledge-base/
 COPY datasets/ /app/datasets/
 
+# Semantic embedding model (pinned revision and checksum). Kept outside the ml-models volume.
+ENV EMBEDDING_MODEL_DIR=/app/embeddings
+RUN python -m scripts.fetch_models
+
 RUN useradd --create-home --uid 10001 causaltrace \
  && mkdir -p /app/backend/var /app/ml-models \
  && chown -R causaltrace:causaltrace /app

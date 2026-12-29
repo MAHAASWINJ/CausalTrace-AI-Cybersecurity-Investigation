@@ -74,7 +74,8 @@ class AdminUserUpdate(BaseModel):
 
 # --- datasets / events ------------------------------------------------------
 class GenerateRequest(BaseModel):
-    scenario: Literal["normal", "suspicious_auth", "multi_stage", "incomplete", "contradictory", "combined"] = "combined"
+    scenario: Literal["normal", "suspicious_auth", "multi_stage", "incomplete", "contradictory", "combined",
+                      "stolen_credentials", "ransomware", "persistence", "insider", "evasive"] = "combined"
     seed: int = Field(default=42, ge=0, le=2**31 - 1)
     days: int = Field(default=3, ge=1, le=14)
     n_users: int = Field(default=20, ge=3, le=200)
@@ -92,7 +93,8 @@ class Page(BaseModel):
 class DetectorParams(BaseModel):
     n_estimators: int = Field(default=200, ge=10, le=1000)
     contamination: float = Field(default=0.05, gt=0.0, le=0.5)
-    feature_set: Literal["full", "basic", "behavioral"] = "full"
+    feature_set: Literal["hybrid", "full", "basic", "behavioral"] = "hybrid"
+    alert_rate: float = Field(default=0.0005, gt=0.0, le=0.1)
     random_state: int = Field(default=42, ge=0, le=2**31 - 1)
 
 

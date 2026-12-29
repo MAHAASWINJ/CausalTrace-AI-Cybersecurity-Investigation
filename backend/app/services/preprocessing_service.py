@@ -71,6 +71,12 @@ SUSPICIOUS_PROCESS = re.compile(
     r"powershell.+(-enc|-encodedcommand|downloadstring|iex)|bitsadmin|wmic.+process\s+call|vssadmin.+delete|nc(\.exe)?\s+-e)",
     re.I,
 )
+# Commands that disable recovery, or clear logs and stop protection
+RECOVERY_INHIBIT = re.compile(r"(vssadmin.+delete|wbadmin.+delete|bcdedit.+recoveryenabled\s+no|shadowcopy.+delete|"
+                              r"\b(btrfs|zfs|lvremove)\b.+snap)", re.I)
+LOG_TAMPER = re.compile(r"(wevtutil(\.exe)?\s+(cl|clear-log)|clear-eventlog|auditpol.+(/clear|disable)|disablerealtimemonitoring|"
+                        r"(sc|net)(\.exe)?\s+stop\s+(windefend|sense|eventlog|auditd)|systemctl\s+(stop|disable)\s+(auditd|rsyslog)|"
+                        r"\brm\b.+/var/log|history\s+-c)", re.I)
 COMMON_PORTS = {20, 21, 22, 25, 53, 80, 110, 123, 143, 389, 443, 445, 465, 587, 636, 993, 995, 1433, 3306, 3389, 5432, 8080, 8443}
 SENSITIVE_PATH = re.compile(r"(/etc/shadow|/etc/passwd|sam$|ntds\.dit|\.ssh/|finance|payroll|confidential|secrets?)", re.I)
 

@@ -8,12 +8,13 @@ from app.ml.feature_extractor import NUMERIC_FEATURES, events_to_frame, extract_
 from app.ml.model_evaluation import classification_metrics
 from app.research.harness import normalized_rows
 from app.research.synthetic import generate
+from tests.conftest import run_jobs
 
 
 def test_feature_windows_count_past_failures():
     rows = normalized_rows(generate("suspicious_auth", seed=11))
     F = extract_features(events_to_frame(rows))
-    assert list(F.columns[: len(NUMERIC_FEATURES)]) == NUMERIC_FEATURES
+    assert set(NUMERIC_FEATURES) <= set(F.columns)
     attack = [r["id"] for r in rows if r["gt_stage"] == "credential_attack"]
     benign_fail = [r["id"] for r in rows if r["event_type"] == "login_failure" and not r["gt_malicious"]]
     assert F.loc[attack, "ip_fail_1h"].max() >= 20
@@ -97,6 +98,7 @@ def test_training_detection_and_evaluation_api(client, analyst):
     assert scores == sorted(scores, reverse=True) and res["items"][0]["explanation"]
     # background job variant
     r = client.post("/api/v1/anomaly/detect", headers=analyst, json={"dataset_id": te["dataset"]["id"], "background": True})
+    run_jobs()
     job = client.get(f"/api/v1/anomaly/jobs/{r.json()['job_id']}", headers=analyst).json()
     assert job["status"] == "completed", job
 

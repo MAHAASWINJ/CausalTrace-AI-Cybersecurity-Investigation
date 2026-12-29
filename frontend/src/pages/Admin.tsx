@@ -15,6 +15,7 @@ interface System {
   uptime_seconds: number; python: string; database: { dialect: string; ok: boolean }; cache: { backend: string; ok: boolean };
   counts: Record<string, number>; models: ModelVersion[];
   knowledge_base: { documents: number; chunks: number; embedding_model: string; flagged_chunks: number };
+  jobs?: { waiting: number; running: number; active_workers: number; embedded_worker: boolean };
   llm: { provider: string; model: string | null; configured: boolean; mode: string; problem?: string | null };
 }
 interface AuditItem { id: number; user_email: string | null; action: string; resource_type: string | null; resource_id: string | null; status: string; details: Record<string, unknown>; ip_address: string | null; created_at: string }
@@ -45,6 +46,7 @@ export default function AdminPage() {
           <Card><CardBody><Stat label="Answer generator" value={sys.llm.provider === "builtin" ? "built-in rules" : sys.llm.provider} hint={sys.llm.provider === "builtin" ? "rule-based, no AI model" : `${sys.llm.model}${sys.llm.configured ? "" : ` — ${sys.llm.problem ?? "not configured"}`}`} /></CardBody></Card>
         </div>
       )}
+      {sys?.jobs && <p className="mt-3 text-xs text-muted">Background jobs: {sys.jobs.waiting} waiting, {sys.jobs.running} running · {sys.jobs.embedded_worker ? "run inside the API process" : "run by separate workers"}</p>}
       <Tabs defaultValue="users" className="mt-6">
         <TabsList>
           <TabsTrigger value="users"><span className="flex items-center gap-1.5"><Users className="size-3.5" />Users</span></TabsTrigger>

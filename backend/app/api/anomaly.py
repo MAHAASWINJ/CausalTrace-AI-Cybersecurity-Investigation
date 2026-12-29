@@ -1,12 +1,10 @@
 from __future__ import annotations
 
-from datetime import UTC, datetime
-
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlalchemy import desc, func, select
 from sqlalchemy.orm import Session
 
-from app.core.database import get_db, session_scope
+from app.core.database import get_db
 from app.core.deps import require_analyst, require_viewer
 from app.ml.anomaly_detector import DetectorConfig, ModelIntegrityError
 from app.models import AnalysisJob, Anomaly, ModelEvaluation, ModelVersion, SecurityEvent, User
@@ -14,13 +12,14 @@ from app.schemas import CompareRequest, DetectRequest, TrainRequest
 from app.services import anomaly_service as svc
 from app.services.audit_service import audit
 from app.services.evidence_service import active_model, serialize_event
+from app.services.job_queue import enqueue
 
 router = APIRouter(prefix="/anomaly", tags=["anomaly detection"])
 
 
 def _cfg(p) -> DetectorConfig:
     return DetectorConfig(n_estimators=p.n_estimators, contamination=p.contamination, feature_set=p.feature_set,
-                          random_state=p.random_state)
+                          random_state=p.random_state, alert_rate=p.alert_rate)
 
 
 @router.post("/train")
@@ -34,23 +33,8 @@ def train(body: TrainRequest, request: Request, user: User = Depends(require_ana
     return svc.serialize_model(mv)
 
 
-def _run_detect_job(job_id: int, dataset_id: int, model_id: int) -> None:
-    with session_scope() as db:
-        job = db.get(AnalysisJob, job_id)
-        job.status, job.started_at = "running", datetime.now(UTC)
-        db.commit()
-        try:
-            job.result = svc.detect(db, dataset_id, db.get(ModelVersion, model_id))
-            job.status = "completed"
-        except Exception as exc:  # recorded on the job for the client
-            db.rollback()
-            job = db.get(AnalysisJob, job_id)
-            job.status, job.error = "failed", str(exc)[:2000]
-        job.finished_at = datetime.now(UTC)
-
-
 @router.post("/detect")
-def detect(body: DetectRequest, request: Request, background: BackgroundTasks, user: User = Depends(require_analyst),
+def detect(body: DetectRequest, request: Request, user: User = Depends(require_analyst),
            db: Session = Depends(get_db)) -> dict:
     model = db.get(ModelVersion, body.model_version_id) if body.model_version_id else active_model(db)
     if model is None:
@@ -58,11 +42,7 @@ def detect(body: DetectRequest, request: Request, background: BackgroundTasks, u
     audit(db, "model.detect", user_id=user.id, request=request, resource_type="dataset", resource_id=body.dataset_id,
           details={"model_version_id": model.id, "background": body.background})
     if body.background:
-        job = AnalysisJob(job_type="anomaly_detection", params={"dataset_id": body.dataset_id, "model_version_id": model.id},
-                          created_by=user.id)
-        db.add(job)
-        db.commit()
-        background.add_task(_run_detect_job, job.id, body.dataset_id, model.id)
+        job = enqueue(db, "anomaly_detection", {"dataset_id": body.dataset_id, "model_version_id": model.id}, user.id)
         return {"job_id": job.id, "status": "queued"}
     try:
         return svc.detect(db, body.dataset_id, model)

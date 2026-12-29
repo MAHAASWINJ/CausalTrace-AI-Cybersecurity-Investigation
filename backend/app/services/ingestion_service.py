@@ -112,10 +112,6 @@ def _parse_json(text: str) -> list[dict[str, Any]]:
     return rows
 
 
-# Live progress of background ingestion jobs, keyed by job id. Kept in memory because the ingesting
-# transaction holds SQLite's write lock until it commits; single-process deployments only.
-INGEST_PROGRESS: dict[int, dict[str, Any]] = {}
-
 Progress = Callable[[str, int, int], None]
 
 
@@ -209,6 +205,12 @@ def ingest_records(db: Session, dataset: Dataset, records: list[dict[str, Any]],
     return report
 
 
+def stored_report(ds: Dataset) -> dict[str, Any]:
+    """The report of an ingestion that finished earlier, rebuilt from its dataset."""
+    return IngestionReport(ds.id, accepted=ds.record_count, rejected=ds.rejected_count, duplicates=ds.duplicate_count,
+                           errors=list(ds.validation_errors or [])).__dict__
+
+
 _ROLE_TO_RAW_KEYS = {
     ("user", "actor"): ("user", "user_name", "username", "account", "src_user", "principal"),
     ("device", "host"): ("device", "host", "hostname", "computer", "device_name", "endpoint"),
@@ -259,31 +261,3 @@ def create_dataset_from_upload(
         db.rollback()
         raise
     return ds, report
-
-
-def run_ingest_job(job_id: int, dataset_id: int, records: list[dict[str, Any]]) -> None:
-    """Background ingestion of an already-parsed upload; progress is published in ``INGEST_PROGRESS``."""
-    from app.core.database import session_scope
-    from app.models import AnalysisJob
-
-    def progress(phase: str, done: int, total: int) -> None:
-        INGEST_PROGRESS[job_id] = {"phase": phase, "done": done, "total": total}
-
-    progress("validating", 0, len(records))
-    with session_scope() as db:
-        job = db.get(AnalysisJob, job_id)
-        job.status, job.started_at = "running", datetime.now(UTC)
-        db.commit()
-        try:
-            report = ingest_records(db, db.get(Dataset, dataset_id), records, progress)
-            job = db.get(AnalysisJob, job_id)
-            job.status, job.result = "completed", {"report": report.__dict__}
-        except Exception as exc:  # recorded on the job and the dataset for the client
-            db.rollback()
-            logger.exception("ingestion job %s failed", job_id)
-            job, ds = db.get(AnalysisJob, job_id), db.get(Dataset, dataset_id)
-            job.status, job.error = "failed", str(exc)[:2000]
-            if ds is not None:
-                ds.status = "failed"
-        job.finished_at = datetime.now(UTC)
-    INGEST_PROGRESS.pop(job_id, None)

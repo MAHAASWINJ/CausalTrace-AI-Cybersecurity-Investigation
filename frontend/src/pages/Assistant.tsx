@@ -139,6 +139,8 @@ export default function AssistantPage() {
                           {modeBadge(t.a)}
                           {t.a.grounding.citations_used.length > 0 && <Badge tone="low"><ShieldCheck className="size-3" />{t.a.grounding.citations_used.length} citations verified</Badge>}
                           {t.a.grounding.invalid_citations_removed.length > 0 && <Badge tone="critical">{t.a.grounding.invalid_citations_removed.length} unsupported citations removed</Badge>}
+                          {t.a.grounding.claims && t.a.grounding.claims.facts_checked > 0 && <Badge tone="low">{t.a.grounding.claims.facts_checked} details checked against evidence</Badge>}
+                          {t.a.grounding.claims && t.a.grounding.claims.unsupported.length > 0 && <Badge tone="critical">{t.a.grounding.claims.unsupported.length} unsupported statements removed</Badge>}
                         </div>
                         <div className="prose-answer text-sm leading-relaxed" data-testid="assistant-answer">
                           <Markdown components={{ a: ({ children, href }) => <a href={href} target="_blank" rel="noreferrer noopener" className="text-accent underline">{children}</a> }}>{t.a.answer}</Markdown>

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+import threading
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
@@ -17,6 +18,8 @@ from app.core.database import SessionLocal, engine
 from app.core.middleware import RateLimitMiddleware, SecurityHeadersMiddleware
 from app.core.redis_client import kv_store
 from app.models import Role
+from app.services import job_handlers
+from app.services.job_queue import work
 
 settings = get_settings()
 logging.basicConfig(level=settings.log_level, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -50,9 +53,18 @@ async def lifespan(_: FastAPI):
             conn.execute(text("CREATE INDEX IF NOT EXISTS ix_evidence_nodes_event_id ON evidence_nodes (event_id)"))
     with SessionLocal() as db:
         ensure_roles(db)
+        if job_handlers.reindex_if_needed(db):
+            logger.info("the embedding model changed: re-embedding the knowledge base in the background")
     logger.info("CausalTrace started env=%s db=%s cache=%s llm=%s", settings.app_env, engine.dialect.name,
                 kv_store().backend, settings.llm_provider)
+    stop = threading.Event()
+    worker = threading.Thread(target=work, args=(stop,), name="job-worker", daemon=True)
+    if settings.job_embedded_worker:
+        worker.start()
     yield
+    stop.set()
+    if worker.is_alive():
+        worker.join(timeout=10)
 
 
 app = FastAPI(

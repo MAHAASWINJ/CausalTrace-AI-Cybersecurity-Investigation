@@ -10,7 +10,8 @@ import pytest
 from app.engine import counterfactual as cf
 from app.engine.causal import AssociationModel, grade_link, mechanistic_link
 from app.engine.entities import extract_entities, normalize_device, normalize_ip, normalize_process, normalize_user
-from app.engine.graph import expand_related, pair_score, GraphConfig
+from app.engine.graph import GraphConfig, expand_related, pair_score
+from app.engine.hypotheses import EXPERT_BETA, HypothesisConfig, learned_weights
 from app.engine.pipeline import reconstruct
 from app.engine.profiles import build_profile
 from app.engine.reliability import compute_reliability, detect_conflicts
@@ -87,13 +88,56 @@ def test_association_model_adjusts_for_activity():
     for u in range(12):
         for d in range(3):
             base = d * 1440 + u
-            hist += [ev(i := i + 1, base, "login_failure", user=f"u{u}"), ev(i := i + 1, base + 1, "login_success", user=f"u{u}"),
-                     ev(i := i + 1, base + 300, "file_access", user=f"u{u}")]
+            hist += [ev(i := i + 1, base, "login_failure", user=f"u{u}"), ev(i := i + 1, base + 1, "login_success", user=f"u{u}")]
+            hist += [ev(i := i + 1, base + 70 + 5 * k, "file_access", user=f"u{u}") for k in range(4)]
     m = AssociationModel(hist, window=3600)
     assoc = m.association("login_failure", "login_success")
-    assert assoc.rr_mh is not None and assoc.rr_mh > 2
-    none = m.association("file_access", "login_failure")
-    assert none.rr_mh is None or none.rr_mh < 2
+    assert assoc.supported and assoc.ci_low > 1 and assoc.entities == 12 and assoc.rr_backward < assoc.rr_mh
+    assert not m.association("file_access", "login_failure").supported
+
+
+def test_association_is_not_fooled_by_busy_users_or_single_entities():
+    # Two admins do both things all day, eight other users do neither. Across users the two types go together;
+    # within each admin, A is not followed by B more often than anything else is.
+    hist, i = [], 0
+    for u in range(10):
+        kinds = ["process_start", "file_access", "config_change"] if u < 2 else ["file_access"]
+        for d in range(5):
+            for k in range(12):
+                hist.append(ev(i := i + 1, d * 1440 + 20 * k + u, kinds[k % len(kinds)], user=f"u{u}"))
+    r = AssociationModel(hist).association("process_start", "config_change")
+    assert r.rr_crude > 2 and not r.supported
+    # A perfect pattern in one account only is an anecdote, not an association
+    one = [e for e in hist if e.user == "u0"]
+    assert AssociationModel(one).association("process_start", "config_change").ci_low is None
+
+
+def test_learned_weights_keep_the_meaning_of_every_term():
+    w = learned_weights()
+    assert set(w["beta"]) == set(EXPERT_BETA) and all(v >= 0 for k, v in w["beta"].items() if k != "intercept")
+    assert all(slope > 0 for slope, _ in w["calibration"].values())
+    config = HypothesisConfig()
+    assert config.probability("malicious", 0.0) == pytest.approx(0.5, abs=0.01)
+    assert config.probability("malicious", 2.0) > config.probability("malicious", 1.0)
+
+
+def test_own_weights_switch_the_learned_ones_off():
+    assert HypothesisConfig.from_dict({"beta": {"coverage": 9.0}}).beta["support"] == EXPERT_BETA["support"]
+
+
+@pytest.mark.parametrize(("scenario", "template"), [("ransomware", "ransomware"), ("stolen_credentials", "stolen_credentials"),
+                                                    ("persistence", "account_persistence"), ("insider", "insider_data_theft")])
+def test_new_templates_explain_their_scenarios(detector, scenario, template):
+    _, _, rec = _investigate(scenario, 7, detector)
+    assert template in [h.template_key for h in rec.hypotheses[:2]]
+
+
+def test_unexplained_activity_is_reported():
+    items = [ev(i, i, "config_change", user="u", device="h", anomaly_score=0.95, is_anomaly=True) for i in range(1, 6)]
+    rec = reconstruct(items, items)
+    explained = {i for h in rec.hypotheses if h.confidence >= 0.5 for i in h.supporting}
+    assert rec.unexplained["n_suspicious"] == 5
+    assert rec.unexplained["n_unexplained"] == len({e.id for e in items} - explained)
 
 
 def test_conflict_detection_rules():
@@ -170,7 +214,10 @@ def test_contradictory_evidence_is_detected(detector):
     L, items, rec = _investigate("contradictory", 7, detector)
     conflicts = {c["type"] for r in rec.reliability.values() for c in r.contradictions}
     assert {"ordering_conflict", "attribute_conflict"} <= conflicts
-    dups = [e for e in items if e.is_duplicate]
+    copies = [e for e in L.evidence if e.is_duplicate]
+    dups = [e for e in copies if e.id in rec.reliability] or copies
+    if dups[0].id not in rec.reliability:
+        rec = reconstruct(items + copies, L.evidence)
     assert dups and all(rec.reliability[e.id].components["duplicate_factor"] == 0 for e in dups)
     top = rec.hypotheses[0]
     assert "tolerance widened" in " ".join(top.reasoning)

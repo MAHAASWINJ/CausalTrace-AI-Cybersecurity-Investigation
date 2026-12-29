@@ -32,12 +32,12 @@ A pipeline that keeps *evidence* (what was recorded), *predictions* (model score
 an evidence level) and *hypotheses* (competing explanations) separate at every step:
 
 1. normalise and de-duplicate events while preserving the original record and every transformation;
-2. score unusualness with an Isolation Forest and explain each score;
+2. score unusualness (relationship novelty for logons, an Isolation Forest and volume checks for the rest) and explain each score;
 3. grade each record's reliability (source, timestamp quality, completeness, cross-source conflicts, corroboration);
 4. expand from suspicious seeds through reliability-weighted correlations into a temporal evidence graph;
-5. score ten competing hypothesis templates with a transparent model and a reliability-dropout uncertainty interval;
+5. score sixteen competing hypothesis templates with learned weights, a calibrated probability and a reliability-dropout interval, and list suspicious activity that none of them explains;
 6. run counterfactual experiments (exclusions, importance, timestamp jitter, discriminating observations);
-7. answer questions with evidence-aware retrieval and validated citations, using a free local AI model (Ollama) or a built-in rule engine that needs no model;
+7. answer questions with semantic, evidence-aware retrieval, validated citations and checked facts, using a free local AI model (Ollama) or a built-in rule engine that needs no model;
 8. produce a PDF report with uncertainty and limitations.
 
 Innovation hypotheses and their measured status are in [docs/research](docs/research/README.md).
@@ -56,7 +56,7 @@ Innovation hypotheses and their measured status are in [docs/research](docs/rese
 | Hypothesis explorer | Ranked malicious and benign hypotheses, score decomposition, stages, supporting / contradicting / missing evidence, graded stage transitions, ATT&CK techniques, reasoning trace, analyst assessment, side-by-side comparison |
 | Counterfactual lab | Exclude records or entities, evidence importance + minimal flip set, timestamp-reliability simulation, discriminating-observation ranking — all clearly marked as simulations and stored |
 | Incident timeline | Chronological view with severity, source, reliability, conflicts, hypothesis stages and related links |
-| RAG assistant | Evidence-aware answers with document [D#], event [E#] and hypothesis [H#] citations, cross-case comparison ("is case 1 similar to case 2?", "how does this differ from previous cases?") cited as [C#], citation validation, injection flagging; local open-source model via Ollama (free, no key), built-in rule engine, or Anthropic / OpenAI-compatible APIs |
+| RAG assistant | Evidence-aware answers with document [D#], event [E#] and hypothesis [H#] citations, cross-case comparison ("is case 1 similar to case 2?", "how does this differ from previous cases?") cited as [C#], citation validation, fact checking of AI-written sentences, injection flagging; local open-source model via Ollama (free, no key), built-in rule engine, or Anthropic / OpenAI-compatible APIs |
 | Reports | 11-section PDF (executive summary … limitations) with SHA-256 integrity hash |
 | Administration | Users and roles, audit log, model versions, knowledge-base and system status |
 
@@ -74,18 +74,20 @@ flowchart LR
     MW[Middleware<br/>rate limit · security headers · CORS]
     AUTH[Auth & RBAC]
     ING[Ingestion & preprocessing]
-    ML[Anomaly service<br/>Isolation Forest]
+    ML[Anomaly service<br/>novelty · Isolation Forest]
     ENG[CausalTrace engine<br/>reliability · graph · hypotheses · counterfactuals]
     RAG[RAG service<br/>embeddings · retrieval · LLM providers]
     REP[Report service<br/>ReportLab PDF]
   end
-  PG[(PostgreSQL + pgvector)]
+  WK[Worker processes<br/>python -m app.worker]
+  PG[(PostgreSQL + pgvector<br/>+ job queue)]
   RD[(Redis<br/>rate limits · token revocation)]
   FS[(Model & report volumes)]
   LLM{{Optional LLM API<br/>Anthropic / OpenAI-compatible}}
   UI --> NG --> MW --> AUTH
   MW --> ING & ML & ENG & RAG & REP
   ING & ML & ENG & RAG & REP --> PG
+  WK <--> PG
   MW --> RD
   ML & REP --> FS
   RAG -.-> LLM
@@ -96,9 +98,10 @@ flowchart LR
 | Frontend | React 19, TypeScript 5.8, Vite 7, Tailwind CSS 4, Radix primitives (shadcn/ui pattern), Lucide, Recharts 3, React Flow 12, Framer Motion, Axios, React Router 7, Sonner, react-markdown |
 | Backend | Python 3.12, FastAPI, SQLAlchemy 2, Pydantic 2, Alembic, PyJWT, argon2-cffi, ReportLab, pypdf |
 | Data | PostgreSQL 16 + pgvector (HNSW cosine index), Redis 7; SQLite fallback for tests/quick start |
-| ML / analytics | scikit-learn (Isolation Forest), pandas, NumPy, SciPy, NetworkX; custom Mantel–Haenszel association model |
-| RAG | LangChain text splitters, hashing embedder (offline) or Sentence Transformers, Anthropic SDK (`claude-opus-5-5` default) or OpenAI-compatible API |
-| Testing | Pytest (62 tests), Vitest + React Testing Library (13), Playwright (browser E2E) |
+| ML / analytics | relationship-novelty detector, scikit-learn (Isolation Forest), pandas, NumPy, SciPy, NetworkX; custom within-entity Mantel–Haenszel association model |
+| RAG | LangChain text splitters, all-MiniLM-L6-v2 through ONNX Runtime (no PyTorch), hashing fallback or Sentence Transformers, Anthropic SDK (`claude-opus-5-5` default) or OpenAI-compatible API |
+| Testing | Pytest (99 tests), Vitest + React Testing Library (13), Playwright (browser E2E) |
+| Background jobs | queue in the database with leases, retries and any number of worker processes |
 | Delivery | Docker, Docker Compose, GitHub Actions |
 
 Repository layout:
@@ -116,7 +119,7 @@ scripts/            convenience scripts (dev servers, full test run)
 
 ## Database design
 
-21 tables, created by Alembic revision `0001_initial` (foreign keys with cascade rules, check constraints on
+22 tables, created by Alembic migrations (foreign keys with cascade rules, check constraints on
 statuses/severities/scores, composite indexes on time-series access paths, pgvector HNSW index).
 
 ```mermaid
@@ -213,10 +216,12 @@ flowchart LR
 
 ```mermaid
 flowchart LR
-  E[Events] --> F[Feature extraction<br/>19 behavioural + 2 categorical]
+  E[Events] --> F[Feature extraction<br/>behavioural · categorical · novelty · volume]
+  F --> NV[Novelty model for logons<br/>new account-computer relationships, using only the past]
+  NV --> S
   F --> T[Pipeline: median impute → scale · one-hot]
   T --> IF[Isolation Forest<br/>n_estimators, contamination]
-  IF --> S[Raw score → normalized 0-1<br/>threshold from contamination]
+  IF --> S[Score → normalized 0-1<br/>alert limit from the training data]
   S --> X[Occlusion attribution<br/>feature → training median]
   S --> R[Risk level]
   X & R --> DB[(anomalies)]
@@ -237,8 +242,8 @@ flowchart TB
   S[Seed events<br/>analyst selection / top anomalies] --> X[Reliability-weighted expansion<br/>bisect time index · hub-entity cap]
   R[Reliability engine<br/>source · timestamp · completeness · entity match<br/>consistency conflicts · corroboration · duplicates] --> X
   X --> G[Temporal evidence graph<br/>structural edges + scored correlations]
-  G --> L[Link grading<br/>mechanistic · associational MH-adjusted · temporal-only]
-  G --> H[Hypothesis engine<br/>10 templates · entity threads · stage predicates]
+  G --> L[Link grading<br/>mechanistic · associational within entity and time of day · temporal-only]
+  G --> H[Hypothesis engine<br/>16 templates · entity threads · stage predicates]
   P[Leave-day-out behavioural profile] --> H
   H --> SC[Score: coverage · support · temporal · entity · anomaly · explanatory power<br/>− contradiction − missing · subsumption · reliability-dropout bootstrap]
   SC --> CF[Counterfactual engine<br/>exclusion · importance · timestamp jitter · discriminating observation]
@@ -247,7 +252,9 @@ flowchart TB
 * **Correlation score** `corr(i,j) = 0.40·E + 0.25·T + 0.20·A + 0.15·P`, confidence = corr × min(reliability).
   E = weighted entity overlap, T = exp(−Δt/900 s) with timestamp-quality tolerance, A = √(aᵢaⱼ), P = progression prior.
 * **Reliability** `R = 0.25·source + 0.20·timestamp + 0.15·completeness + 0.10·entity_match + 0.20·consistency + 0.10·corroboration`; duplicates get weight 0.
-* **Hypothesis confidence** `σ(−5 + prior + 2·coverage + 2·support + temporal + entity + anomaly + 3·explanatory − 3·contradiction − 1.5·missing − 1.5·max(0, min_stages − matched))`.
+* **Hypothesis confidence** `σ(β₀ + prior + β·(coverage, support, temporal, entity, anomaly, explanatory) − β·(contradiction, missing, max(0, min_stages − matched)))`. The weights are learned from 120 labelled synthetic cases (`python -m app.research.learn`, result in `backend/app/engine/learned_weights.json`); setting weights by hand in the investigation switches back to the expert values.
+* **Calibrated probability** a logistic curve per kind of explanation: how often explanations with this score read their evidence correctly. Fitted on synthetic cases; pass `{"hypotheses": {"calibration": {"malicious": [slope, offset]}}}` to use a curve fitted on your own judged cases.
+* **Associational links** need a risk ratio ≥ 2 within the same account and time of day, a 95 % interval above 1 across at least three accounts, and a stronger effect forwards than backwards in time; the case itself is excluded. The E-value is reported.
 
 All weights are configurable per investigation (`investigations.config`) and documented in the module docstrings
 (`backend/app/engine/*.py`).
@@ -257,7 +264,7 @@ All weights are configurable per investigation (`investigations.config`) and doc
 ```mermaid
 flowchart LR
   U[Upload .md .txt .pdf .json] --> C[Extract · clean · injection scan]
-  C --> K[Chunk 900/120] --> EM[Embed<br/>hashing or Sentence Transformers] --> V[(pgvector)]
+  C --> K[Chunk 900/120] --> EM[Embed<br/>MiniLM semantic model, or hashing] --> V[(pgvector)]
   Q[Question + investigation] --> RT{Context-dependent question?}
   RT -- yes --> QE[Expand with top hypothesis techniques]
   RT -- no --> QQ[Question as asked]
@@ -269,8 +276,14 @@ flowchart LR
   GEN -- builtin --> DET[Built-in rule engine]
   GEN -- ollama / anthropic / openai --> LLM[AI model with data-not-instructions system prompt]
   DET & LLM --> VAL[Citation validation<br/>unknown ids removed · grounding ratio]
+  LLM --> CL[Fact check<br/>addresses, accounts, hosts, ids must occur in the evidence]
+  CL --> VAL
   VAL --> A[Answer: observations · predictions · correlations · hypotheses · recommendations]
 ```
+
+Questions are matched to topics by keywords and, with the semantic model, by similarity to example questions, so that
+"was anything smuggled out?" is understood as a question about exfiltration. Sentences of an AI model that contain
+an address, account, host, program or CVE/ATT&CK id found nowhere in the supplied evidence are removed and reported.
 
 With no relevant passage and no investigation evidence the assistant returns **"Insufficient evidence"** without
 calling a model. Answers from the built-in rule engine are labelled as such, never as AI-generated.
@@ -297,7 +310,7 @@ are under `/api/v1`; every route except register/login/health requires a bearer 
 
 ## Installation
 
-### Option A — Docker Compose (PostgreSQL + pgvector + Redis + API + web)
+### Option A — Docker Compose (PostgreSQL + pgvector + Redis + API + worker + web)
 
 ```bash
 cp .env.example .env
@@ -307,7 +320,9 @@ docker compose exec backend python -m scripts.seed --all     # optional sample d
 ```
 
 Open <http://localhost:8080> (API docs at <http://localhost:8080/docs>). The backend container runs
-`alembic upgrade head` on start. Set `INSTALL_ML_EXTRAS=true` to include Sentence Transformers.
+`alembic upgrade head` on start; a separate `worker` container takes background jobs from the queue. For more capacity
+run `docker compose up -d --scale worker=3`, or start workers on other machines that reach the same database, Redis
+and volumes. `python deploy/smoke_test.py http://localhost:8080` checks a running stack.
 
 ### Option B — local development (no Docker; SQLite)
 
@@ -318,6 +333,7 @@ Requirements: Python 3.12, Node 20+.
 cd backend
 python -m venv .venv && .venv/Scripts/activate        # Windows  (Linux/macOS: source .venv/bin/activate)
 pip install -r requirements-dev.txt
+python -m scripts.fetch_models                         # semantic embedding model, 23 MB (optional, recommended)
 python -m scripts.seed --all                           # roles, admin (from .env), knowledge base, sample data
 uvicorn app.main:app --reload --port 8000
 
@@ -344,7 +360,9 @@ All settings are environment variables (see [.env.example](.env.example)); secre
 | `OLLAMA_BASE_URL` / `OLLAMA_MODEL` | `http://127.0.0.1:11434` / `qwen2.5:1.5b` | local Ollama server and model |
 | `LLM_MODEL` / `LLM_EFFORT` | `claude-opus-5-5` / `medium` | model and effort for the Anthropic provider |
 | `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` / `OPENAI_BASE_URL` | empty | provider credentials |
-| `EMBEDDING_BACKEND` | `hashing` | `sentence-transformers` for semantic embeddings (re-index after switching) |
+| `EMBEDDING_BACKEND` | `auto` | `auto`: semantic model if downloaded, else `hashing` (keywords) · `onnx` · `hashing` · `sentence-transformers`. After a switch, documents are re-embedded in the background |
+| `JOB_EMBEDDED_WORKER` | `true` | the API process also runs background jobs; `false` with separate `python -m app.worker` processes |
+| `JOB_LEASE_SECONDS` / `JOB_MAX_ATTEMPTS` | 60 / 3 | when a crashed worker's job is taken over, and how often it is tried |
 | `MAX_UPLOAD_MB`, `RATE_LIMIT_PER_MINUTE`, `AUTH_RATE_LIMIT_PER_MINUTE` | 25, 240, 20 | abuse limits |
 | `CORS_ORIGINS` | localhost dev origins | allowed browser origins |
 
@@ -375,55 +393,84 @@ role-based authorization on every route · per-IP rate limiting (strict on auth)
 and CSP · Pydantic validation and parameterised SQL (search input escaped for `LIKE`) · upload type, size and
 encoding checks; files parsed as data, never executed · model artifacts hash-verified · report download path guard ·
 append-only audit log of security-relevant actions · prompt-injection defences (detection, down-weighting, quoting,
-citation validation) · generic error responses without internals · non-root containers.
+citation validation, fact checking) · generic error responses without internals · non-root containers.
 
 ## Testing
 
 ```bash
-cd backend && pytest -q                 # 62 tests: auth, RBAC, ingestion, ML, engine, RAG, reports, API workflow
+cd backend && pytest -q                 # 99 tests: auth, RBAC, ingestion, job queue, ML, novelty, engine, RAG, answer checks, reports, API workflow
 cd frontend && npm test                 # 13 Vitest + RTL tests: components, login, registration, dashboard, upload, filtering, investigation creation, API errors
 cd frontend && npx playwright test workflow   # browser E2E against running servers (register → … → PDF)
 ```
 
 `scripts/test-all.sh` runs the backend and frontend suites. CI (`.github/workflows/ci.yml`) runs lint + pytest,
-typecheck + Vitest + build, a Playwright E2E against PostgreSQL/pgvector, and Docker image builds.
+typecheck + Vitest + build, a Playwright E2E against PostgreSQL/pgvector, and starts the full Docker Compose stack and
+runs `deploy/smoke_test.py` against it.
 
 ## Evaluation
 
 `cd backend && python -m scripts.run_evaluation` regenerates [docs/research/results](docs/research/results) (≈2 min).
-Held-out test seeds, v2 (full discussion, v1 vs v2, and limitations in [docs/research](docs/research/README.md)):
+Test seeds 401–410, never used for design or learning, 10 scenarios (100 runs); details, earlier versions and
+caveats in [docs/research](docs/research/README.md):
 
 | | Event F1 | Pair precision | Benign events selected |
 |---|---|---|---|
-| Time-window correlation | 0.578 | 0.701 | 2.1 % |
-| Entity-graph correlation | 0.709 | 0.693 | 4.9 % |
-| **CausalTrace** | **0.900** | **0.961** | **0.9 %** |
+| Time-window correlation | 0.512 | 0.459 | 4.4 % |
+| Entity-graph correlation | 0.492 | 0.450 | 9.6 % |
+| **CausalTrace** | **0.712** | **0.742** | **1.8 %** |
 
-Top-1 hypothesis accuracy 1.00 vs 0.55 for a pattern-count baseline; removing the five most influential records
-lowered confidence by 0.165 vs +0.004 for unrelated records (50/50 runs). Confidence is **not** well calibrated
-(ECE 0.18). These results are on synthetic data written by the same authors as the templates.
+| Explanation ranked first is the true one | Learned weights | Hand-set weights | Pattern count |
+|---|---|---|---|
+| Attacks (90 runs) | **0.92** | 0.87 | 0.50 |
+| Normal activity explained as benign (10 runs) | 0.90 | **1.00** | 0.90 |
+
+| Does a stated probability mean what it says? (lower is better) | Calibration error (ECE) | Brier score |
+|---|---|---|
+| **Calibrated probability** | **0.038** | **0.043** |
+| Confidence score, learned weights | 0.175 | 0.121 |
+| Confidence score, hand-set weights | 0.243 | 0.146 |
+
+These figures are lower than the earlier ones (F1 0.900, top-1 1.00) because five harder scenarios were added. They
+are on synthetic data written by the same authors as the templates.
 
 ### Real data: LANL authentication logs
 
-The anomaly detector was also run on real enterprise logs: the LANL *Comprehensive, Multi-Source Cyber-Security
-Events* data set (Kent 2015, CC0), whose 749 red-team compromise events serve as ground truth. Setup: authentication
-events of user accounts on days 7–8 (38.8 M events), keeping all 104 red-team users plus a 5 % hash sample of other
-users (1.35 M events, 839 users); trained on day 7, tested on day 8 (680,305 events, 261 labelled attacks; 262 of the
-274 red-team records in the window matched an authentication event). Default model (`full` features, contamination
-0.05). Steps to reproduce are in [`backend/app/research/lanl.py`](backend/app/research/lanl.py); raw numbers in
-[docs/research/results/lanl_auth_days7-8.json](docs/research/results/lanl_auth_days7-8.json).
+LANL *Comprehensive, Multi-Source Cyber-Security Events* (Kent 2015, CC0): user logons of days 7–8, all 104 red-team
+users plus a 5 % sample of the others (1.35 M events, 839 users), trained on day 7, tested on day 8. The novelty
+detector was designed on one half of the users (split by hash); the table shows the **other half** (247,169 events,
+100 attacks). Reproduce with [`backend/app/research/lanl.py`](backend/app/research/lanl.py); raw numbers in
+[lanl_v2_novelty_days7-8.json](docs/research/results/lanl_v2_novelty_days7-8.json).
 
-| Day 8 | ROC-AUC | PR-AUC | Attacks in top 1,000 / 10,000 | Recall | Precision | False-positive rate |
+| Held-out users, day 8 | Attacks found | Alerts | Precision | PR-AUC | Alert groups¹ | Attacks in the top 10 groups |
 |---|---|---|---|---|---|---|
-| **Isolation Forest (full)** | **0.991** | **0.030** | 17 / 236 | 0.992 | 0.003 | 11.6 % |
-| Rare user→computer pairing only | 0.931 | 0.024 | 19 / 168 | – | – | – |
-| Rare user→source-computer pairing only | 0.983 | 0.013 | 15 / 149 | – | – | – |
-| Random ranking | 0.506 | 0.0004 | 0 / 4 | – | – | – |
+| Isolation Forest (before) | 100 / 100 | 9,534 | 1.0 % | 0.027 | 1,309 | 0 |
+| **Relationship novelty (now)** | 98 / 100 | **770** | **12.7 %** | **0.616** | **155** | **10** |
 
-The model ranks red-team logons far above normal activity (90 % of them fall in the top 1.5 % of events) but, at
-the default threshold, flags 78,659 benign events alongside 259 attacks: precision is 0.3 %, far too many alerts
-for an analyst to triage. Attacks are 0.04 % of events, so accuracy (88 %) says little; balanced accuracy is 0.94.
-The sample over-represents red-team users relative to the full network, so precision on unsampled data would be lower.
+¹ alerts of one source computer within one hour: what an analyst opens.
+
+The hypothesis engine was then run on those alert groups: all 15 attack groups got a malicious explanation first (11 of
+them "stolen credentials"), but so did 31 of the 60 highest-scoring false alarms. The probabilities calibrated on
+synthetic data were **wrong here** (ECE 0.40). After refitting the curve on the tuning half's cases, the error fell to
+0.10, and with a 50 % limit 3 of 60 false alarms and 11 of 15 attack groups remained.
+
+Two caveats: every attack on the test day comes from **one computer**, so this is one campaign, not many. And the sample
+over-represents red-team users: with only 5 % of them kept (one user, five random draws) attacks are so rare that
+precision falls to 0.1–0.8 %, about 1–3 attack groups among 170–210.
+
+### Answers of the assistant
+
+`python -m app.research.answers` asks questions with known answers about four generated incidents (19 questions; four of
+them cannot be answered from the evidence). Automatic scoring of facts, not of style or reasoning.
+
+| | Answerable questions fully right | Expected facts stated | Says so when it cannot be answered | Median time |
+|---|---|---|---|---|
+| Built-in rule engine | **15 of 15** | 100 % | 0 of 4 | 0.1 s |
+| Local model `qwen2.5:1.5b`, its own words | 9 of 15 | 71 % | **3 of 4** | 62 s |
+
+The rule engine shows many facts at once, which makes this test easy for it. The model invented no address, account, host
+or id, but in some answers it denied facts it had been given, and it named a wrong ATT&CK technique once. AI-written
+answers about a case therefore always end with the counted facts, labelled as rule-based. Larger models were not
+measured; `--provider anthropic` or `openai` runs the same test for them.
 
 ## Screenshots
 
@@ -438,23 +485,30 @@ The sample over-represents red-team users relative to the full network, so preci
 
 ## Limitations
 
-* Correlation and hypothesis results are on project-generated synthetic data; templates and generator share authors
-  (circularity). Only the anomaly detector has been evaluated on real logs (LANL), where alert precision is very low.
-* Hypothesis templates cover ten patterns; activity outside them is not explained. Weights are hand-set.
-* Confidence values are ranking scores, not calibrated probabilities.
-* Associational evidence uses simple stratification; it is an observational association, never proof of causation.
-* The default hashing embedder is lexical (retrieval relies mainly on BM25); semantic retrieval needs `sentence-transformers`.
-* With the built-in rule engine (no AI model) answers are composed by rules: they are focused on the question (concepts such as exfiltration, logons, privileges, lateral movement, execution, named users/hosts/IPs) but do not understand arbitrary phrasing; use the local Ollama model or another provider for free-form answers.
-* AI-generated answer quality was not formally evaluated. The default local model (Qwen2.5 1.5B) is small: on a laptop CPU an answer takes about a minute and it can make factual mistakes; citations are validated but the wording is not.
-* The Docker Compose stack was validated with `docker compose config` but could not be built or run on the
-  development machine (Docker Engine unavailable); the PostgreSQL/pgvector path is exercised in CI.
-* Single-node deployment; background jobs use FastAPI background tasks rather than a distributed queue.
+* **Real-world evidence is one campaign.** Detector, hypotheses and calibration were tested on real LANL logons, but all
+  attacks there come from one computer, and the logs contain logons only. Results for the other attack types are on
+  synthetic data whose generator and templates share authors (circularity).
+* **Most alerts are still false.** About one alert in eight is an attack on held-out LANL users, and far fewer when
+  red-team users are as rare as in reality.
+* **Sixteen templates do not cover everything.** Suspicious records that none explains are listed as unexplained, not
+  interpreted. Stealthy intrusions (0.70) and account persistence (0.80) are explained correctly least often.
+* **Probabilities are only as good as their calibration cases.** The built-in curve comes from synthetic cases and did not
+  carry over to LANL; refit it with judged cases of your own environment.
+* **Associations are never proof of causation.** Stable differences between accounts and the time of day are controlled
+  for, an unmeasured common cause cannot be excluded with recorded data.
+* **The rule engine recognises topics, not arbitrary sentences.** In a first trial it recognised 8 of 12 freely worded
+  questions (keywords alone: none). It does not say explicitly when a question cannot be answered.
+* **The AI answer check covers facts, not reasoning.** Invented addresses, accounts, hosts and ids are caught; a wrong
+  conclusion from correct facts is not. The small local
+  model answered 6 of 15 questions wrongly or incompletely and takes about a minute per answer on a laptop CPU.
+* **Compose stack:** CI builds and tests it; it was not run on the development machine, which has too little memory.
+* **Several workers can share the queue; PostgreSQL and Redis are single instances.** High availability is up to the
+  deployment.
 
 ## Future scope
 
-Hypothesis evaluation on public datasets (DARPA OpTC, LANL) · lower-false-positive detection on LANL · learned weights and calibrated confidence · additional
-templates (insider threat, cloud control-plane abuse, ransomware) · streaming ingestion · distributed job queue ·
-analyst feedback loop from hypothesis assessments · LLM grounding evaluation · systematic prior-art search.
+More real data sets with several campaigns (DARPA OpTC) · calibration directly from analyst assessments · cloud
+control-plane templates · streaming ingestion · human grading of AI answers · systematic prior-art search.
 
 ## License
 

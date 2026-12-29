@@ -11,6 +11,7 @@ from app.models.investigation import (
     InvestigationEvent,
     InvestigationReport,
 )
+from app.models.jobs import JobLease
 from app.models.knowledge import AuditLog, DocumentChunk, KnowledgeDocument
 from app.models.ml import Anomaly, ModelEvaluation, ModelVersion
 from app.models.user import Role, User
@@ -32,6 +33,7 @@ __all__ = [
     "Investigation",
     "InvestigationEvent",
     "InvestigationReport",
+    "JobLease",
     "KnowledgeDocument",
     "ModelEvaluation",
     "ModelVersion",

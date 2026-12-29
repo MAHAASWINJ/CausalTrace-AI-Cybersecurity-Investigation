@@ -44,6 +44,7 @@ class Profile:
     periodic: dict[tuple[str, str], float] = field(default_factory=dict)  # (actor, type) -> usual hour
     activity: Counter = field(default_factory=Counter)
     min_days: int = 1
+    _ip_users: dict[str, list[set]] | None = field(default=None, repr=False)
 
     @staticmethod
     def _other_days(days: set, at) -> int:
@@ -59,6 +60,15 @@ class Profile:
         if not (user and ip):
             return False
         return self._other_days(self.user_ip_days.get(user, {}).get(ip, set()), at) >= self.min_days
+
+    def regular_users_of(self, ip: str | None, at=None) -> int:
+        """Accounts that logged on from ``ip`` on other days: many for a jump host, terminal server or proxy."""
+        if self._ip_users is None:
+            self._ip_users = defaultdict(list)
+            for ips in self.user_ip_days.values():
+                for address, days in ips.items():
+                    self._ip_users[address].append(days)
+        return sum(1 for days in self._ip_users.get(ip, ()) if self._other_days(days, at) >= self.min_days)
 
     def habitual_privileged(self, user: str | None, at=None) -> bool:
         return bool(user) and self._other_days(self.priv_actor_days.get(user, set()), at) >= self.min_days

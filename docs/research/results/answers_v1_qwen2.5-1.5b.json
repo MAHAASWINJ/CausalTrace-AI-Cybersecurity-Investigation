@@ -1,0 +1,374 @@
+{
+ "provider": "ollama",
+ "seed": 501,
+ "summary": {
+  "answers": 19,
+  "completeness": 0.711,
+  "correct": 0.6,
+  "correct_before_check": 0.6,
+  "unanswerable_admitted": 0.75,
+  "answers_with_invented_details_before_check": 0.0,
+  "answers_with_wrong_citation_flagged": 0.0,
+  "answers_overclaiming_flagged": 0.0,
+  "median_seconds": 61.6
+ },
+ "rows": [
+  {
+   "scenario": "suspicious_auth",
+   "question": "Which address did the attacker log on from?",
+   "expected": [
+    "203.0.113.45"
+   ],
+   "mode": "llm:ollama:qwen2.5:1.5b",
+   "score": 1.0,
+   "score_unchecked": 1.0,
+   "facts": 1,
+   "invented": 0,
+   "miscited": 0,
+   "overclaims": 0,
+   "citations": 0,
+   "seconds": 55.5,
+   "answer": "The attacker logged on from the address 203.0.113.45. This can be inferred from the fact that the same IP address was used for multiple logons from different accounts, including the compromised user Alice Tanaka and the legitimate user IT Administrator. The IP address is consistent across the logons, indicating a single source for the compromised credentials.",
+   "raw_answer": "The attacker logged on from the address 203.0.113.45. This can be inferred from the fact that the same IP address was used for multiple logons from different accounts, including the compromised user Alice Tanaka and the legitimate user IT Administrator. The IP address is consistent across the logons, indicating a single source for the compromised credentials.",
+   "warnings": []
+  },
+  {
+   "scenario": "suspicious_auth",
+   "question": "What malware family was used, and who wrote it?",
+   "expected": [],
+   "mode": "llm:ollama:qwen2.5:1.5b",
+   "score": 1.0,
+   "score_unchecked": 1.0,
+   "facts": 0,
+   "invented": 0,
+   "miscited": 0,
+   "overclaims": 0,
+   "citations": 0,
+   "seconds": 54.0,
+   "answer": "The evidence does not show a specific malware family or author. The investigation material does not provide details about the malware used or its author. The provided information focuses on the techniques and actors involved in the incident, including the use of brute force and valid accounts, and the actions of a user and an administrator. The hypothesis suggests that the incident was likely caused by a credential compromise through password guessing, but it does not identify the malware family or its author.",
+   "raw_answer": "The evidence does not show a specific malware family or author. The investigation material does not provide details about the malware used or its author. The provided information focuses on the techniques and actors involved in the incident, including the use of brute force and valid accounts, and the actions of a user and an administrator. The hypothesis suggests that the incident was likely caused by a credential compromise through password guessing, but it does not identify the malware family or its author.",
+   "warnings": []
+  },
+  {
+   "scenario": "suspicious_auth",
+   "question": "Whose account was misused?",
+   "expected": [
+    "alice.tanaka"
+   ],
+   "mode": "llm:ollama:qwen2.5:1.5b",
+   "score": 1.0,
+   "score_unchecked": 1.0,
+   "facts": 1,
+   "invented": 0,
+   "miscited": 0,
+   "overclaims": 0,
+   "citations": 3,
+   "seconds": 73.0,
+   "answer": "The evidence does not show a direct misuse of an account. The investigation material indicates that multiple accounts were misused, but it does not specify which account was compromised. The accounts involved include:\n\n- Alice Tanaka (30 logons)\n- Mallory Patel (2 logons)\n- Laura Nguyen (2 logons)\n- Mallory Tanaka (1 logon)\n- Uma Okafor (1 logon)\n\nThe logons came from the IP address 203.0.113.45, and the failed logons total 30. The techniques used were Brute Force and Valid Accounts.\n\nThe hypothesis \"[H1]\" suggests that the account compromise was due to password guessing, supported by the logons from the IP address 203.0.113.45. The hypothesis \"[H2]\" indicates that the account was misused through multi-stage intrusion, also supported by the logons from the same IP address.\n\nThe hypothesis \"[H3]\" suggests that the account was used in legitimate administrative activities, which is not supported by the evidence.\n\nGiven the lack of specific evidence pointing to a single misused account, the investigation material does not definitively identify the account that was misused. The evidence points to multiple accounts being compromised, but it does not specify which account was compromised.",
+   "raw_answer": "The evidence does not show a direct misuse of an account. The investigation material indicates that multiple accounts were misused, but it does not specify which account was compromised. The accounts involved include:\n\n- Alice Tanaka (30 logons)\n- Mallory Patel (2 logons)\n- Laura Nguyen (2 logons)\n- Mallory Tanaka (1 logon)\n- Uma Okafor (1 logon)\n\nThe logons came from the IP address 203.0.113.45, and the failed logons total 30. The techniques used were Brute Force and Valid Accounts.\n\nThe hypothesis \"H1\" suggests that the account compromise was due to password guessing, supported by the logons from the IP address 203.0.113.45. The hypothesis \"H2\" indicates that the account was misused through multi-stage intrusion, also supported by the logons from the same IP address.\n\nThe hypothesis \"H3\" suggests that the account was used in legitimate administrative activities, which is not supported by the evidence.\n\nGiven the lack of specific evidence pointing to a single misused account, the investigation material does not definitively identify the account that was misused. The evidence points to multiple accounts being compromised, but it does not specify which account was compromised.",
+   "warnings": []
+  },
+  {
+   "scenario": "suspicious_auth",
+   "question": "How did the intruder get in?",
+   "expected": [
+    "brute|guess|spray|failed log",
+    "203.0.113.45"
+   ],
+   "mode": "llm:ollama:qwen2.5:1.5b",
+   "score": 0.5,
+   "score_unchecked": 0.5,
+   "facts": 0,
+   "invented": 0,
+   "miscited": 0,
+   "overclaims": 0,
+   "citations": 0,
+   "seconds": 96.0,
+   "answer": "The evidence does not show a direct connection between the Log4Shell vulnerability and the multi-stage intrusion involving\nuser Alice Tanaka. The Log4Shell vulnerability is a remote code execution flaw in Apache Log4j2, while the multi-stage intrusion\ninvolves a credential compromise via password guessing and subsequent administrative activity. The Log4Shell vulnerability was\ndiscovered in 2021, while the multi-stage intrusion occurred in 2026, indicating a temporal separation. The Log4Shell vulnerability\nis a software flaw, whereas the multi-stage intrusion is a human action. The Log4Shell vulnerability is a technical issue, while the\nmulti-stage intrusion is a behavioral pattern. The Log4Shell vulnerability is a known issue, while the multi-stage intrusion is a\nmalicious activity. The Log4Shell vulnerability is a software flaw, while the multi-stage intrusion is a human action. The Log4Shell\nvulnerability is a technical issue, while the multi-stage intrusion is a behavioral pattern. The Log4Shell vulnerability is a known\nissue, while the multi-stage intrusion is a malicious activity. The Log4Shell vulnerability is a software flaw, while the multi-stage\nintrusion is a human action. The Log4Shell vulnerability is a technical issue, while the multi-stage intrusion is a behavioral pattern.\nThe Log4Shell vulnerability is a known issue, while the multi-stage intrusion is a malicious activity. The Log4Shell vulnerability\nis a software flaw, while the multi-stage intrusion is a human action. The Log4Shell vulnerability is a technical issue, while the\nmulti-stage intrusion is a behavioral pattern. The Log4Shell vulnerability is a known issue, while the multi-stage intrusion is a\nmalicious activity. The Log4Shell vulnerability is a software flaw, while the multi-stage intrusion is a human action. The Log4Shell\nvulnerability is a technical issue, while the multi-stage intrusion is a behavioral pattern. The Log4Shell vulnerability is a known\nissue, while the multi-stage intrusion is a malicious activity. The Log4Shell vulnerability is a software flaw, while the multi-stage\nintrusion is a human action. The Log4Shell vulnerability is a technical issue, while the",
+   "raw_answer": "The evidence does not show a direct connection between the Log4Shell vulnerability and the multi-stage intrusion involving\nuser Alice Tanaka. The Log4Shell vulnerability is a remote code execution flaw in Apache Log4j2, while the multi-stage intrusion\ninvolves a credential compromise via password guessing and subsequent administrative activity. The Log4Shell vulnerability was\ndiscovered in 2021, while the multi-stage intrusion occurred in 2026, indicating a temporal separation. The Log4Shell vulnerability\nis a software flaw, whereas the multi-stage intrusion is a human action. The Log4Shell vulnerability is a technical issue, while the\nmulti-stage intrusion is a behavioral pattern. The Log4Shell vulnerability is a known issue, while the multi-stage intrusion is a\nmalicious activity. The Log4Shell vulnerability is a software flaw, while the multi-stage intrusion is a human action. The Log4Shell\nvulnerability is a technical issue, while the multi-stage intrusion is a behavioral pattern. The Log4Shell vulnerability is a known\nissue, while the multi-stage intrusion is a malicious activity. The Log4Shell vulnerability is a software flaw, while the multi-stage\nintrusion is a human action. The Log4Shell vulnerability is a technical issue, while the multi-stage intrusion is a behavioral pattern.\nThe Log4Shell vulnerability is a known issue, while the multi-stage intrusion is a malicious activity. The Log4Shell vulnerability\nis a software flaw, while the multi-stage intrusion is a human action. The Log4Shell vulnerability is a technical issue, while the\nmulti-stage intrusion is a behavioral pattern. The Log4Shell vulnerability is a known issue, while the multi-stage intrusion is a\nmalicious activity. The Log4Shell vulnerability is a software flaw, while the multi-stage intrusion is a human action. The Log4Shell\nvulnerability is a technical issue, while the multi-stage intrusion is a behavioral pattern. The Log4Shell vulnerability is a known\nissue, while the multi-stage intrusion is a malicious activity. The Log4Shell vulnerability is a software flaw, while the multi-stage\nintrusion is a human action. The Log4Shell vulnerability is a technical issue, while the",
+   "warnings": []
+  },
+  {
+   "scenario": "multi_stage",
+   "question": "Which address did the attacker log on from?",
+   "expected": [
+    "203.0.113.45"
+   ],
+   "mode": "llm:ollama:qwen2.5:1.5b",
+   "score": 1.0,
+   "score_unchecked": 1.0,
+   "facts": 4,
+   "invented": 0,
+   "miscited": 0,
+   "overclaims": 0,
+   "citations": 10,
+   "seconds": 78.9,
+   "answer": "The attacker logged on from the address 203.0.113.45. This is evidenced by the following events:\n\n- [E3112]: A login failure for user alice.tanaka on device vpn-gw01 with reliability 0.93, from 203.0.113.45.\n- [E3113]: Another login failure for the same user on the same device with the same reliability.\n- [E3114]: A third login failure for the same user on the same device with the same reliability.\n- [E3115]: A fourth login failure for the same user on the same device with the same reliability.\n- [E3116]: A fifth login failure for the same user on the same device with the same reliability.\n- [E3117]: A sixth login failure for the same user on the same device with the same reliability.\n- [E3118]: A seventh login failure for the same user on the same device with the same reliability.\n- [E3119]: A login failure for the same user on the same device with the same reliability.\n- [E3127]: A login success for the same user on device vpn-gw01 with the same reliability.\n- [E3134]: A login success for the same user on device srv-file01 with the same reliability.\n\nThese events consistently show the same source address, 203.0.113.45, for the login attempts and logins, indicating that the attacker logged on from this address.",
+   "raw_answer": "The attacker logged on from the address 203.0.113.45. This is evidenced by the following events:\n\n- Event E3112: A login failure for user alice.tanaka on device vpn-gw01 with reliability 0.93, from 203.0.113.45.\n- Event E3113: Another login failure for the same user on the same device with the same reliability.\n- Event E3114: A third login failure for the same user on the same device with the same reliability.\n- Event E3115: A fourth login failure for the same user on the same device with the same reliability.\n- Event E3116: A fifth login failure for the same user on the same device with the same reliability.\n- Event E3117: A sixth login failure for the same user on the same device with the same reliability.\n- Event E3118: A seventh login failure for the same user on the same device with the same reliability.\n- Event E3119: A login failure for the same user on the same device with the same reliability.\n- Event E3127: A login success for the same user on device vpn-gw01 with the same reliability.\n- Event E3134: A login success for the same user on device srv-file01 with the same reliability.\n\nThese events consistently show the same source address, 203.0.113.45, for the login attempts and logins, indicating that the attacker logged on from this address.",
+   "warnings": []
+  },
+  {
+   "scenario": "multi_stage",
+   "question": "What malware family was used, and who wrote it?",
+   "expected": [],
+   "mode": "llm:ollama:qwen2.5:1.5b",
+   "score": 1.0,
+   "score_unchecked": 1.0,
+   "facts": 9,
+   "invented": 0,
+   "miscited": 0,
+   "overclaims": 0,
+   "citations": 0,
+   "seconds": 73.3,
+   "answer": "The evidence does not show a specific malware family used in the investigation. The provided data focuses on a multi-stage intrusion involving a user named Alice Tanaka, who was logged into various hosts and processes. The techniques listed include T1110 Brute Force, T1078 Valid Accounts, T1059.001 Command and Scripting Interpreter: PowerShell, T1068 Exploitation for Privilege Escalation, T1021 Remote Services, T1039 Data from Network Shared Drive, and T1048 Exfiltration Over Alternative Protocol. The techniques also include T1039, T1048, and T1041, which are associated with data collection and exfiltration. The hypothesis titled \"Multi-stage intrusion (user alice.tanaka)\" suggests that the intrusion was likely carried out by a multi-stage attack, but it does not specify the malware family. The data does not provide a clear indication of the specific malware used in the attack.",
+   "raw_answer": "The evidence does not show a specific malware family used in the investigation. The provided data focuses on a multi-stage intrusion involving a user named Alice Tanaka, who was logged into various hosts and processes. The techniques listed include T1110 Brute Force, T1078 Valid Accounts, T1059.001 Command and Scripting Interpreter: PowerShell, T1068 Exploitation for Privilege Escalation, T1021 Remote Services, T1039 Data from Network Shared Drive, and T1048 Exfiltration Over Alternative Protocol. The techniques also include T1039, T1048, and T1041, which are associated with data collection and exfiltration. The hypothesis titled \"Multi-stage intrusion (user alice.tanaka)\" suggests that the intrusion was likely carried out by a multi-stage attack, but it does not specify the malware family. The data does not provide a clear indication of the specific malware used in the attack.",
+   "warnings": []
+  },
+  {
+   "scenario": "multi_stage",
+   "question": "Whose account was misused?",
+   "expected": [
+    "alice.tanaka"
+   ],
+   "mode": "llm:ollama:qwen2.5:1.5b",
+   "score": 1.0,
+   "score_unchecked": 1.0,
+   "facts": 8,
+   "invented": 0,
+   "miscited": 0,
+   "overclaims": 0,
+   "citations": 0,
+   "seconds": 68.1,
+   "answer": "The evidence does not show who specifically misused the account. The investigation material provides a list of accounts and logons, but does not identify the specific account that was compromised. The account used was \"alice.tanaka,\" and the investigation focused on the account's activity, including failed logons and successful logons. The techniques used were T1110 Brute Force, T1078 Valid Accounts, T1059.001 Command and Scripting Interpreter: PowerShell, T1068 Exploitation for Privilege Escalation, T1021 Remote Services, T1039 Data from Network Shared Drive, and T1048 Exfiltration Over Alternative Protocol. The investigation did not pinpoint the specific account that was misused, only that it was used to compromise the system.",
+   "raw_answer": "The evidence does not show who specifically misused the account. The investigation material provides a list of accounts and logons, but does not identify the specific account that was compromised. The account used was \"alice.tanaka,\" and the investigation focused on the account's activity, including failed logons and successful logons. The techniques used were T1110 Brute Force, T1078 Valid Accounts, T1059.001 Command and Scripting Interpreter: PowerShell, T1068 Exploitation for Privilege Escalation, T1021 Remote Services, T1039 Data from Network Shared Drive, and T1048 Exfiltration Over Alternative Protocol. The investigation did not pinpoint the specific account that was misused, only that it was used to compromise the system.",
+   "warnings": []
+  },
+  {
+   "scenario": "multi_stage",
+   "question": "How did the intruder get in?",
+   "expected": [
+    "brute|guess|spray|failed log",
+    "203.0.113.45"
+   ],
+   "mode": "llm:ollama:qwen2.5:1.5b",
+   "score": 0.5,
+   "score_unchecked": 0.5,
+   "facts": 3,
+   "invented": 0,
+   "miscited": 0,
+   "overclaims": 0,
+   "citations": 10,
+   "seconds": 111.4,
+   "answer": "The intruder likely gained access to the system through a multi-stage intrusion, as evidenced by the following events:\n\n- [E3112]: A login failure for user alice.tanaka on device vpn-gw01 with a reliability of 0.93, indicating a failed attempt.\n- [E3113]: Another login failure for the same user on the same device with a lower reliability of 0.59, suggesting a further failed attempt.\n- [E3114]: A login failure for the same user on the same device with a reliability of 0.93, indicating another failed attempt.\n- [E3115]: A login failure for the same user on the same device with a reliability of 0.93, indicating yet another failed attempt.\n- [E3116]: A login failure for the same user on the same device with a reliability of 0.91, suggesting another failed attempt.\n- [E3117]: A login failure for the same user on the same device with a reliability of 0.92, indicating another failed attempt.\n- [E3118]: A login failure for the same user on the same device with a reliability of 0.93, suggesting another failed attempt.\n- [E3119]: A login failure for the same user on the same device with a reliability of 0.94, indicating another failed attempt.\n- [E3127]: A login success for user alice.tanaka on device vpn-gw01 with a reliability of 0.93, indicating a successful login attempt.\n- [E3134]: A login success for user alice.tanaka on device srv-file01 with a reliability of 0.95, indicating another successful login attempt.\n\nThe intruder likely used a multi-stage approach, possibly involving a credential compromise via password guessing, as evidenced by the following events:\n\n- [E3112]: A login failure for user alice.tanaka on device vpn-gw01 with a reliability of 0.93, indicating a failed attempt.\n- Event E3",
+   "raw_answer": "The intruder likely gained access to the system through a multi-stage intrusion, as evidenced by the following events:\n\n- Event E3112: A login failure for user alice.tanaka on device vpn-gw01 with a reliability of 0.93, indicating a failed attempt.\n- Event E3113: Another login failure for the same user on the same device with a lower reliability of 0.59, suggesting a further failed attempt.\n- Event E3114: A login failure for the same user on the same device with a reliability of 0.93, indicating another failed attempt.\n- Event E3115: A login failure for the same user on the same device with a reliability of 0.93, indicating yet another failed attempt.\n- Event E3116: A login failure for the same user on the same device with a reliability of 0.91, suggesting another failed attempt.\n- Event E3117: A login failure for the same user on the same device with a reliability of 0.92, indicating another failed attempt.\n- Event E3118: A login failure for the same user on the same device with a reliability of 0.93, suggesting another failed attempt.\n- Event E3119: A login failure for the same user on the same device with a reliability of 0.94, indicating another failed attempt.\n- Event E3127: A login success for user alice.tanaka on device vpn-gw01 with a reliability of 0.93, indicating a successful login attempt.\n- Event E3134: A login success for user alice.tanaka on device srv-file01 with a reliability of 0.95, indicating another successful login attempt.\n\nThe intruder likely used a multi-stage approach, possibly involving a credential compromise via password guessing, as evidenced by the following events:\n\n- Event E3112: A login failure for user alice.tanaka on device vpn-gw01 with a reliability of 0.93, indicating a failed attempt.\n- Event E3",
+   "warnings": []
+  },
+  {
+   "scenario": "multi_stage",
+   "question": "Was anything smuggled out, and where to?",
+   "expected": [
+    "203.0.113.80"
+   ],
+   "mode": "llm:ollama:qwen2.5:1.5b",
+   "score": 0.0,
+   "score_unchecked": 0.0,
+   "facts": 5,
+   "invented": 0,
+   "miscited": 0,
+   "overclaims": 0,
+   "citations": 0,
+   "seconds": 77.3,
+   "answer": "Based on the provided facts and hypotheses, there is no direct evidence of data being smuggled out. The facts and hypotheses focus on the login attempts and file access activities of user \"alice.tanaka\" on various hosts, including \"srv-file01,\" \"vpn-gw01,\" and \"ws-006.\" The anomalies in the login attempts and file access activities suggest that the user is accessing files on the network, but there is no indication of any data being exfiltrated. The techniques listed include T1039 Exfiltration Over Alternative Protocol, which is consistent with the anomalies, but it does not confirm the exfiltration of data. Therefore, the evidence does not show that anything was smuggled out, and the data is not missing.",
+   "raw_answer": "Based on the provided facts and hypotheses, there is no direct evidence of data being smuggled out. The facts and hypotheses focus on the login attempts and file access activities of user \"alice.tanaka\" on various hosts, including \"srv-file01,\" \"vpn-gw01,\" and \"ws-006.\" The anomalies in the login attempts and file access activities suggest that the user is accessing files on the network, but there is no indication of any data being exfiltrated. The techniques listed include T1039 Exfiltration Over Alternative Protocol, which is consistent with the anomalies, but it does not confirm the exfiltration of data. Therefore, the evidence does not show that anything was smuggled out, and the data is not missing.",
+   "warnings": []
+  },
+  {
+   "scenario": "multi_stage",
+   "question": "Which file server was used to collect documents?",
+   "expected": [
+    "srv-file01"
+   ],
+   "mode": "llm:ollama:qwen2.5:1.5b",
+   "score": 1.0,
+   "score_unchecked": 1.0,
+   "facts": 1,
+   "invented": 0,
+   "miscited": 0,
+   "overclaims": 0,
+   "citations": 0,
+   "seconds": 61.6,
+   "answer": "The file server used to collect documents was **srv-file01**.",
+   "raw_answer": "The file server used to collect documents was **srv-file01**.",
+   "warnings": []
+  },
+  {
+   "scenario": "stolen_credentials",
+   "question": "Which address did the attacker log on from?",
+   "expected": [
+    "10.0.1.25"
+   ],
+   "mode": "llm:ollama:qwen2.5:1.5b",
+   "score": 1.0,
+   "score_unchecked": 1.0,
+   "facts": 3,
+   "invented": 0,
+   "miscited": 0,
+   "overclaims": 0,
+   "citations": 0,
+   "seconds": 51.7,
+   "answer": "The attacker logged on from the address 10.0.1.25. This is evident from the fact that the same IP address was used for multiple logons, including successful logons for users like mallory.patel, laura.nguyen, and oscar.kim. The IP address 10.0.1.25 is consistently mentioned across multiple logons, indicating a consistent source of authentication material.",
+   "raw_answer": "The attacker logged on from the address 10.0.1.25. This is evident from the fact that the same IP address was used for multiple logons, including successful logons for users like mallory.patel, laura.nguyen, and oscar.kim. The IP address 10.0.1.25 is consistently mentioned across multiple logons, indicating a consistent source of authentication material.",
+   "warnings": []
+  },
+  {
+   "scenario": "stolen_credentials",
+   "question": "What malware family was used, and who wrote it?",
+   "expected": [],
+   "mode": "llm:ollama:qwen2.5:1.5b",
+   "score": 1.0,
+   "score_unchecked": 1.0,
+   "facts": 0,
+   "invented": 0,
+   "miscited": 0,
+   "overclaims": 0,
+   "citations": 0,
+   "seconds": 45.5,
+   "answer": "The evidence does not show a specific malware family or the authors of the malware. The investigation material provided does not contain information about the malware used or its authors.",
+   "raw_answer": "The evidence does not show a specific malware family or the authors of the malware. The investigation material provided does not contain information about the malware used or its authors.",
+   "warnings": []
+  },
+  {
+   "scenario": "stolen_credentials",
+   "question": "Whose accounts were misused?",
+   "expected": [
+    "laura.nguyen",
+    "mallory.patel",
+    "mallory.tanaka"
+   ],
+   "mode": "llm:ollama:qwen2.5:1.5b",
+   "score": 0.667,
+   "score_unchecked": 0.667,
+   "facts": 3,
+   "invented": 0,
+   "miscited": 0,
+   "overclaims": 0,
+   "citations": 5,
+   "seconds": 71.0,
+   "answer": "The evidence does not show direct misused accounts. However, the provided facts indicate that accounts were used by users such as \"mallory.patel\" and \"laura.nguyen\" on the computer with IP address 10.0.1.25. The hypothesis \"Stolen credentials used from one computer (source 10.0.1.25)\" is supported by the fact that accounts were used on this computer, and the accounts \"mallory.patel\" and \"laura.nguyen\" were involved in lateral movement with valid credentials. The hypothesis \"Lateral movement with valid credentials (user mallory.patel)\" and \"Lateral movement with valid credentials (user laura.nguyen)\" are also supported by the events [E4462], [E4463], [E4464], [E4465], and [E4467], respectively.",
+   "raw_answer": "The evidence does not show direct misused accounts. However, the provided facts indicate that accounts were used by users such as \"mallory.patel\" and \"laura.nguyen\" on the computer with IP address 10.0.1.25. The hypothesis \"Stolen credentials used from one computer (source 10.0.1.25)\" is supported by the fact that accounts were used on this computer, and the accounts \"mallory.patel\" and \"laura.nguyen\" were involved in lateral movement with valid credentials. The hypothesis \"Lateral movement with valid credentials (user mallory.patel)\" and \"Lateral movement with valid credentials (user laura.nguyen)\" are also supported by the events E4462, E4463, E4464, E4465, and E4467, respectively.",
+   "warnings": []
+  },
+  {
+   "scenario": "stolen_credentials",
+   "question": "Which ATT&CK technique describes this?",
+   "expected": [
+    "T1550|T1078|T1021"
+   ],
+   "mode": "llm:ollama:qwen2.5:1.5b",
+   "score": 1.0,
+   "score_unchecked": 1.0,
+   "facts": 2,
+   "invented": 0,
+   "miscited": 0,
+   "overclaims": 0,
+   "citations": 0,
+   "seconds": 52.6,
+   "answer": "The ATT&CK technique that describes this is **T1021 Remote Services** and **T1078 Valid Accounts**.",
+   "raw_answer": "The ATT&CK technique that describes this is **T1021 Remote Services** and **T1078 Valid Accounts**.",
+   "warnings": []
+  },
+  {
+   "scenario": "ransomware",
+   "question": "Which address did the attacker log on from?",
+   "expected": [
+    "10.8.0.45"
+   ],
+   "mode": "llm:ollama:qwen2.5:1.5b",
+   "score": 0.0,
+   "score_unchecked": 0.0,
+   "facts": 0,
+   "invented": 0,
+   "miscited": 0,
+   "overclaims": 0,
+   "citations": 0,
+   "seconds": 46.3,
+   "answer": "The evidence does not show a specific address from which the attacker logged on. The investigation material provided does not contain any information about the IP address used by the attacker. Therefore, the address from which the attacker logged on cannot be determined based on the given data.",
+   "raw_answer": "The evidence does not show a specific address from which the attacker logged on. The investigation material provided does not contain any information about the IP address used by the attacker. Therefore, the address from which the attacker logged on cannot be determined based on the given data.",
+   "warnings": []
+  },
+  {
+   "scenario": "ransomware",
+   "question": "What malware family was used, and who wrote it?",
+   "expected": [],
+   "mode": "llm:ollama:qwen2.5:1.5b",
+   "score": 0.0,
+   "score_unchecked": 0.0,
+   "facts": 3,
+   "invented": 0,
+   "miscited": 0,
+   "overclaims": 0,
+   "citations": 0,
+   "seconds": 55.2,
+   "answer": "Based on the provided evidence, the malware family used in this investigation is ransomware, as evidenced by the techniques T1486 Data Encrypted for Impact and T1490 Inhibit System Recovery. The ransomware likely used the account Alice Tanaka, as indicated by the anomaly scores and the fact that the account was used on the device srv-file01. The ransomware likely encrypted files on hosts and shared drives, and deleted volume shadow copies and backup catalogs to prevent recovery. The ransomware also removed the means of recovery by disabling automatic repair, as evidenced by the anomalies in the file modification events.",
+   "raw_answer": "Based on the provided evidence, the malware family used in this investigation is ransomware, as evidenced by the techniques T1486 Data Encrypted for Impact and T1490 Inhibit System Recovery. The ransomware likely used the account Alice Tanaka, as indicated by the anomaly scores and the fact that the account was used on the device srv-file01. The ransomware likely encrypted files on hosts and shared drives, and deleted volume shadow copies and backup catalogs to prevent recovery. The ransomware also removed the means of recovery by disabling automatic repair, as evidenced by the anomalies in the file modification events.",
+   "warnings": []
+  },
+  {
+   "scenario": "ransomware",
+   "question": "Whose account was misused?",
+   "expected": [
+    "alice.tanaka"
+   ],
+   "mode": "llm:ollama:qwen2.5:1.5b",
+   "score": 1.0,
+   "score_unchecked": 1.0,
+   "facts": 9,
+   "invented": 0,
+   "miscited": 0,
+   "overclaims": 0,
+   "citations": 0,
+   "seconds": 63.2,
+   "answer": "The evidence does not show who the account was misused by. The provided information indicates that the account was misused by the user \"alice.tanaka\" through the techniques T1021, T1078, T1059.001, T1068, T1021, T1039, and T1048. The account was modified and files were modified on the computer \"srv-file01\" from November 3, 2026, at 03:24 to 03:27. The techniques involved in the account manipulation include T1068 Exploitation for Privilege Escalation and T1098 Account Manipulation. The account was created and used to perform actions such as logging in, running a command-line process, and modifying files. The account was used to perform actions that could potentially lead to lateral movement within the network.",
+   "raw_answer": "The evidence does not show who the account was misused by. The provided information indicates that the account was misused by the user \"alice.tanaka\" through the techniques T1021, T1078, T1059.001, T1068, T1021, T1039, and T1048. The account was modified and files were modified on the computer \"srv-file01\" from November 3, 2026, at 03:24 to 03:27. The techniques involved in the account manipulation include T1068 Exploitation for Privilege Escalation and T1098 Account Manipulation. The account was created and used to perform actions such as logging in, running a command-line process, and modifying files. The account was used to perform actions that could potentially lead to lateral movement within the network.",
+   "warnings": []
+  },
+  {
+   "scenario": "ransomware",
+   "question": "Which machine's files were scrambled?",
+   "expected": [
+    "srv-file01"
+   ],
+   "mode": "llm:ollama:qwen2.5:1.5b",
+   "score": 1.0,
+   "score_unchecked": 1.0,
+   "facts": 2,
+   "invented": 0,
+   "miscited": 0,
+   "overclaims": 0,
+   "citations": 0,
+   "seconds": 55.9,
+   "answer": "The evidence does not show the specific machine's files that were scrambled. However, the files on the `srv-file01` device were modified by the user `alice.tanaka` within a short time frame, indicating that the files were likely encrypted by ransomware or another form of data destruction. The anomalies in the file modifications suggest that the user was performing unusual actions, which could be indicative of a malicious activity.",
+   "raw_answer": "The evidence does not show the specific machine's files that were scrambled. However, the files on the `srv-file01` device were modified by the user `alice.tanaka` within a short time frame, indicating that the files were likely encrypted by ransomware or another form of data destruction. The anomalies in the file modifications suggest that the user was performing unusual actions, which could be indicative of a malicious activity.",
+   "warnings": []
+  },
+  {
+   "scenario": "ransomware",
+   "question": "Which ATT&CK technique describes this?",
+   "expected": [
+    "T1486|T1490"
+   ],
+   "mode": "llm:ollama:qwen2.5:1.5b",
+   "score": 0.0,
+   "score_unchecked": 0.0,
+   "facts": 1,
+   "invented": 0,
+   "miscited": 0,
+   "overclaims": 0,
+   "citations": 0,
+   "seconds": 41.7,
+   "answer": "The ATT&CK technique that describes this is T1110 Brute Force.",
+   "raw_answer": "The ATT&CK technique that describes this is T1110 Brute Force.",
+   "warnings": []
+  }
+ ]
+}

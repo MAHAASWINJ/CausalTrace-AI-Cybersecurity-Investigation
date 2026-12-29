@@ -276,7 +276,7 @@ def test_insufficient_evidence(client, analyst):
 def test_poisoned_document_is_flagged_not_obeyed(client, analyst):
     _seed(client, analyst)
     r = client.post("/api/v1/rag/query", headers=analyst,
-                    json={"question": "vendor note VPN gateway authentication failures during client upgrades"}).json()
+                    json={"question": "vendor note VPN gateway authentication failures during client upgrades", "top_k": 12}).json()
     flagged = [c for c in r["citations"] if c["injection_flagged"]]
     assert flagged, r["citations"]
     assert any("instruction-like" in w for w in r["warnings"])

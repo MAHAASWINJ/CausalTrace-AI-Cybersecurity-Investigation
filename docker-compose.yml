@@ -34,6 +34,7 @@ services:
       dockerfile: backend/Dockerfile
       args:
         INSTALL_ML_EXTRAS: ${INSTALL_ML_EXTRAS:-false}
+    image: causaltrace-backend
     restart: unless-stopped
     env_file:
       - path: .env
@@ -44,9 +45,35 @@ services:
       DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-causaltrace}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-causaltrace}
       REDIS_URL: redis://redis:6379/0
       CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:8080}
+      JOB_EMBEDDED_WORKER: "false"  # jobs run in the worker service
     depends_on:
       postgres: { condition: service_healthy }
       redis: { condition: service_healthy }
+    volumes:
+      - appdata:/app/backend/var
+      - models:/app/ml-models
+    networks: [internal]
+
+  # Takes background jobs (ingestion, detection, reconstruction, re-embedding) from the queue in PostgreSQL.
+  # More capacity: docker compose up -d --scale worker=3, or the same service on another machine that reaches
+  # the database, Redis and a shared copy of both volumes.
+  worker:
+    image: causaltrace-backend
+    pull_policy: never
+    command: ["python", "-m", "app.worker"]
+    restart: unless-stopped
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      APP_ENV: ${APP_ENV:-production}
+      SECRET_KEY: ${SECRET_KEY:?set SECRET_KEY in .env}
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-causaltrace}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-causaltrace}
+      REDIS_URL: redis://redis:6379/0
+    depends_on:
+      backend: { condition: service_healthy }  # it applies the database migrations
+    healthcheck:
+      disable: true
     volumes:
       - appdata:/app/backend/var
       - models:/app/ml-models

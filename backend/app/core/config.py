@@ -74,10 +74,18 @@ class Settings(BaseSettings):
     openai_api_key: str | None = Field(default=None, repr=False)
     openai_base_url: str = "https://api.openai.com/v1"
 
-    # Embeddings: "hashing" is a deterministic, dependency-free local embedder.
-    embedding_backend: Literal["hashing", "sentence-transformers"] = "hashing"
+    # Embeddings: "auto" uses the local semantic model (ONNX) once it is downloaded, else keyword hashing.
+    embedding_backend: Literal["auto", "onnx", "hashing", "sentence-transformers"] = "auto"
+    embedding_model_dir: Path = PROJECT_ROOT / "ml-models" / "embeddings"
     embedding_model: str = "sentence-transformers/all-MiniLM-L6-v2"
     embedding_dim: int = 384
+
+    # Job queue. The embedded worker runs jobs inside the API process (development, single process); turn it
+    # off when separate workers (python -m app.worker) are deployed.
+    job_embedded_worker: bool = True
+    job_poll_seconds: float = Field(default=1.0, gt=0)
+    job_lease_seconds: float = Field(default=60.0, gt=0)
+    job_max_attempts: int = Field(default=3, ge=1)
 
     rag_top_k: int = 6
     rag_min_score: float = 0.12
@@ -92,7 +100,7 @@ class Settings(BaseSettings):
         # backward compatibility: earlier versions called the built-in rule engine "demo"
         return "builtin" if str(v).strip().lower() in ("demo", "") else str(v).strip().lower()
 
-    @field_validator("data_dir", "model_dir", "knowledge_dir", mode="before")
+    @field_validator("data_dir", "model_dir", "knowledge_dir", "embedding_model_dir", mode="before")
     @classmethod
     def _resolve_path(cls, v: str | Path) -> Path:
         p = Path(v)

@@ -6,7 +6,8 @@ evaluated, what was found, and what is not known. All numbers below are copied f
 
 * [methodology.md](methodology.md) — data, seed discipline, baselines, metrics, methodological limitations
 * [prior-art-notes.md](prior-art-notes.md) — areas a prior-art search must cover; candidate combinations
-* [results/](results/) — `evaluation_v1_*` (first held-out run), `evaluation_v2_*` (after validation-set fixes)
+* [results/](results/) — `evaluation_v1_*` (first held-out run), `evaluation_v2_*` (after validation-set fixes),
+  `evaluation_v4_*` (current: learned weights, 16 templates, 10 scenarios), `lanl_v2_*` (real logs), `answers_v1_*` (assistant)
 
 ## 1. Research problem
 
@@ -59,10 +60,10 @@ flowchart LR
 2. **Temporal evidence graph** (`graph.py`): events and entities as nodes; structural edges recorded in the data
    and scored event–event links `corr = 0.40·entity + 0.25·time + 0.20·anomaly + 0.15·progression`, multiplied by
    the lower reliability of the pair. Each link is graded **mechanistic** (shared session, process lineage),
-   **associational** (Mantel–Haenszel-adjusted risk ratio ≥ 2 over the history) or **temporal-only**; temporal
+   **associational** (risk ratio ≥ 2 within account and time of day, interval above 1, stronger than the backward-in-time placebo) or **temporal-only**; temporal
    order alone is never reported as causation. Expansion from seed events follows high-confidence links and
    ignores hub entities for candidate generation.
-3. **Causal hypothesis engine** (`hypotheses.py`): ten templates — six malicious, four benign / data-quality —
+3. **Causal hypothesis engine** (`hypotheses.py`): sixteen templates, malicious and benign / data-quality, whose weights are learned from labelled synthetic cases,
    with ordered stages, stage predicates, reinterpreting and counter-evidence predicates, and ATT&CK mappings.
    Instances are split into *entity threads*. Score:
    `σ(β0 + prior + βcov·coverage + βsup·support + βtmp·temporal + βent·entity + βano·anomaly + βexp·explanatory
@@ -144,6 +145,32 @@ retrieval figures are development results, not held-out evidence. Other v3 metri
 **Latency:** expansion + reconstruction (including bootstrap) mean 171 ms, p95 244 ms per investigation
 (single process; timings vary with machine load — an earlier identical run measured 229 / 370 ms).
 
+### Current results (v4, test seeds 401–410, 10 scenarios, 100 runs)
+
+[Full tables](results/evaluation_v4_test_seeds_401-410.md). The design was frozen before this single run.
+
+* **Ranking:** top-1 0.922 with learned weights, 0.867 with hand-set ones, 0.500 for counting patterns. The gain comes
+  from account persistence (0.30 → 0.80). The price is one normal case in ten with a malicious explanation ranked first
+  (hand-set: none). Removing the contradiction term (0.933) or the reliability weighting (0.922) does not hurt, so
+  their benefit for ranking remains unproven; removing temporal consistency costs 0.044.
+* **Calibration:** ECE 0.038 and Brier 0.043 for the calibrated probability (0.243 and 0.146 with hand-set weights).
+* **Selection:** event F1 0.712 against 0.512 (time window) and 0.492 (entity graph).
+* **Counterfactuals:** removing the 5 most influential records lowers confidence by 0.276, 5 unrelated ones change it by
+  +0.003; the former matters more in 97 of 100 runs.
+* **Retrieval:** the semantic model raises MRR on paraphrased questions from 0.614 to 0.713, on specific ones from 0.917
+  to 1.000.
+
+**A mistake found on the way.** The first set of learned weights ranked an attack first on normal data with confidence 0.95.
+Only 12 of the 120 training cases were normal, so false alarms hardly counted. Normal and attack cases now have equal
+total weight.
+
+### Real logs (LANL)
+
+Numbers and caveats are in the main [README](../../README.md#real-data-lanl-authentication-logs). In short: relationship
+novelty raises precision on held-out users from 1.0 % to 12.7 % at 98 % recall; explanations of attack groups are right,
+those of hard false alarms often are not; the synthetic calibration does not transfer (ECE 0.40) but a curve refitted on
+other users of the same site does (0.10).
+
 ## 6. Changes between v1 and v2 (from the validation set, seeds 201–210)
 
 | Failure on validation seeds | Root cause | Change |
@@ -158,20 +185,14 @@ deterministic answer composer (question-aware answers); see §5.
 
 ## 7. Limitations
 
-* Synthetic, author-generated data with one incident per dataset; the templates encode the generator's attack
-  patterns (circularity). Results do not transfer to production telemetry without further validation.
-* Ceiling effects hide component contributions; harder scenarios (overlapping incidents, insider activity, noisy
-  admin behaviour, adversarial evasion of templates) are needed.
-* Scoring weights and template priors were set by reasoning and the development seed, not learned.
-* Calibration is poor in the middle range; a learned calibration layer would require labelled data.
-* Associational links rely on simple Mantel–Haenszel stratification with non-independent units.
-* LLM-generated answers were not evaluated (no API key used); only the deterministic generator and the citation
-  validator were exercised.
-* No public dataset was evaluated.
+See the main [README](../../README.md#limitations) and the [methodology](methodology.md#limitations-of-the-methodology).
+Specific to the research questions:
+
+* H1 and H2 are supported on synthetic data; H2 also, weakly, on one real campaign.
+* H3 is still not shown: the reliability ablation reaches the same ranking accuracy.
+* The templates and the generator share authors, including the scenarios added for v4.
 
 ## 8. Future work
 
-Evaluate on public datasets (e.g. LANL authentication logs, DARPA TC/OpTC); harder synthetic scenarios with
-overlapping incidents; learn weights and calibrate confidences on labelled investigations; analyst user study
-of explanation usefulness; LLM grounding evaluation with human/model graders; independent validation of the
-retrieval routing rule; systematic prior-art search.
+Real data sets with several campaigns (DARPA TC/OpTC); overlapping incidents; an analyst user study of explanation
+usefulness; human grading of AI answers; independent validation of the retrieval routing rule; prior-art search.

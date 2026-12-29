@@ -131,7 +131,7 @@ export default function AnomaliesPage() {
 function ModelPanel({ datasets, active, onChange }: { datasets: Dataset[]; active?: ModelVersion; onChange: () => void }) {
   const [trainIds, setTrainIds] = useState<string>("");
   const [detectId, setDetectId] = useState("");
-  const [params, setParams] = useState({ contamination: 0.05, n_estimators: 200, feature_set: "full" });
+  const [params, setParams] = useState({ contamination: 0.05, n_estimators: 200, feature_set: "hybrid" });
   const [busy, setBusy] = useState<string | null>(null);
 
   async function train() {
@@ -174,7 +174,7 @@ function ModelPanel({ datasets, active, onChange }: { datasets: Dataset[]; activ
               <Input aria-label="Contamination" type="number" step="0.01" min="0.01" max="0.5" value={params.contamination} onChange={(e) => setParams({ ...params, contamination: Number(e.target.value) })} />
               <Input aria-label="Trees" type="number" min="10" max="1000" value={params.n_estimators} onChange={(e) => setParams({ ...params, n_estimators: Number(e.target.value) })} />
               <Select aria-label="Feature set" value={params.feature_set} onChange={(e) => setParams({ ...params, feature_set: e.target.value })}>
-                <option value="full">full</option><option value="behavioral">behavioral</option><option value="basic">basic</option>
+                <option value="hybrid">hybrid (recommended)</option><option value="full">full</option><option value="behavioral">behavioral</option><option value="basic">basic</option>
               </Select>
             </div>
             <Button size="sm" className="w-full" onClick={train} disabled={!trainIds} loading={busy === "train"}><Cpu /> Train &amp; activate</Button>
@@ -260,7 +260,7 @@ function ComparePanel({ datasets, onDone }: { datasets: Dataset[]; onDone: () =>
     try {
       const { data } = await api.post("/anomaly/compare", {
         train_dataset_ids: [Number(trainId)], eval_dataset_id: Number(evalId),
-        configs: [{ feature_set: "full" }, { feature_set: "behavioral" }, { feature_set: "basic" }, { feature_set: "full", contamination: 0.02 }],
+        configs: [{ feature_set: "hybrid" }, { feature_set: "full" }, { feature_set: "behavioral" }, { feature_set: "basic" }, { feature_set: "full", contamination: 0.02 }],
       });
       setRows(data);
       onDone();

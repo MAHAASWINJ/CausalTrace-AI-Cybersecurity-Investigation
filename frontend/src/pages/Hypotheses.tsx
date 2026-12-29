@@ -12,8 +12,8 @@ import { Badge, Card, EmptyState, ErrorState, Meter, Spinner, Textarea } from "@
 import { Table, Td, Th, Tr } from "@/components/ui/table";
 import { api, errorMessage } from "@/lib/api";
 import { useApi } from "@/lib/hooks";
-import type { Hypothesis } from "@/lib/types";
-import { cn, humanize, levelColor } from "@/lib/utils";
+import type { Hypothesis, Investigation } from "@/lib/types";
+import { cn, fmtPct, humanize, levelColor } from "@/lib/utils";
 
 const COMPONENTS: [string, string, boolean][] = [
   ["coverage", "Required stages observed", false], ["support", "Stage support", false], ["temporal", "Temporal consistency", false],
@@ -55,6 +55,10 @@ function HypothesisCard({ h, onOpen, onReview, checked, onCheck }: {
               <div className="absolute inset-y-0 left-0 rounded-full" style={{ width: `${h.confidence * 100}%`, background: color }} />
             </div>
             <span className="text-sm font-semibold tabular-nums">{h.confidence.toFixed(2)}</span>
+            {typeof comps.probability === "number" && (
+              <span className="col-span-2 text-xs" title="How often explanations with this score read their evidence correctly in labelled simulated cases. Real environments differ: on the LANL logs it had to be recalibrated.">
+                Estimated probability that this reads its evidence correctly: <b className="tabular-nums">{fmtPct(comps.probability)}</b>
+                <span className="text-faint"> (calibrated on simulated cases)</span></span>)}
             <span className="text-[10px] text-faint">confidence · 90% reliability-bootstrap interval {h.ci_low.toFixed(2)}–{h.ci_high.toFixed(2)} · relative plausibility {(h.relative_plausibility * 100).toFixed(0)}%</span>
           </div>
         </div>
@@ -143,6 +147,20 @@ function HypothesisCard({ h, onOpen, onReview, checked, onCheck }: {
   );
 }
 
+function UnexplainedPanel({ data, onOpen }: { data: NonNullable<Investigation["summary"]["unexplained"]>; onOpen: (id: number) => void }) {
+  return (
+    <Card className="mb-3 p-4" data-testid="unexplained">
+      <h3 className="text-sm font-semibold">Activity no hypothesis explains</h3>
+      <p className="mt-1 text-xs text-muted">{data.n_unexplained} of {data.n_suspicious} suspicious records match none of the plausible explanations below.
+        The known patterns may not cover what happened here; review these records yourself.</p>
+      <ul className="mt-3 space-y-2 text-xs">{data.groups.slice(0, 6).map((g) => (
+        <li key={g.actor} className="flex flex-wrap items-center gap-2"><b className="font-mono">{g.actor}</b>
+          <span className="text-muted">{g.n_events} records · {g.event_types.map(humanize).join(", ")}</span>
+          {g.event_ids.map((id) => <EvidenceChip key={id} id={id} onOpen={onOpen} />)}</li>))}</ul>
+    </Card>
+  );
+}
+
 export default function HypothesesPage() {
   const { id } = useParams();
   const { data: inv } = useInvestigation(id);
@@ -174,7 +192,9 @@ export default function HypothesesPage() {
       {loading && !data ? <Spinner /> : error ? <ErrorState message={error} onRetry={reload} /> : !data?.length ? (
         <Card><EmptyState title="No hypotheses" description="Run reconstruction from the workspace to generate competing hypotheses." /></Card>
       ) : (
-        <div className="space-y-3">{data.map((h) => (
+        <div className="space-y-3">
+          {inv.summary?.unexplained && inv.summary.unexplained.n_unexplained > 0 && <UnexplainedPanel data={inv.summary.unexplained} onOpen={setDetail} />}
+          {data.map((h) => (
           <HypothesisCard key={h.id} h={h} onOpen={setDetail} onReview={(x) => { setReview(x); setNote(x.analyst_note ?? ""); }}
             checked={cmp.has(h.id)} onCheck={() => setCmp((s) => { const n = new Set(s); if (n.has(h.id)) n.delete(h.id); else if (n.size < 4) n.add(h.id); return n; })} />
         ))}</div>
@@ -185,6 +205,7 @@ export default function HypothesesPage() {
           <thead><tr><Th>Component</Th>{compared.map((h) => <Th key={h.id} className="normal-case">H{h.rank} {h.title.slice(0, 32)}</Th>)}</tr></thead>
           <tbody>
             <Tr><Td className="text-xs text-muted">Confidence (interval)</Td>{compared.map((h) => <Td key={h.id} className="text-xs tabular-nums"><b>{h.confidence.toFixed(2)}</b> ({h.ci_low.toFixed(2)}–{h.ci_high.toFixed(2)})</Td>)}</Tr>
+            <Tr><Td className="text-xs text-muted">Calibrated probability</Td>{compared.map((h) => <Td key={h.id} className="text-xs tabular-nums">{typeof h.score_components.probability === "number" ? fmtPct(h.score_components.probability) : "—"}</Td>)}</Tr>
             <Tr><Td className="text-xs text-muted">Type</Td>{compared.map((h) => <Td key={h.id}><Badge tone={h.is_benign_explanation ? "benign" : "malicious"}>{h.is_benign_explanation ? "benign" : "malicious"}</Badge></Td>)}</Tr>
             {COMPONENTS.map(([k, label]) => (
               <Tr key={k}><Td className="text-xs text-muted">{label}</Td>{compared.map((h) => <Td key={h.id} className="w-40"><div className="flex items-center gap-2"><Meter value={Number((h.score_components as Record<string, number>)[k] ?? 0)} /><span className="text-xs tabular-nums">{Number((h.score_components as Record<string, number>)[k] ?? 0).toFixed(2)}</span></div></Td>)}</Tr>

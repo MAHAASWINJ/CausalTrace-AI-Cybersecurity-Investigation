@@ -14,6 +14,7 @@ import argparse
 import logging
 import sys
 
+import httpx
 from sqlalchemy import select
 
 from app.core.config import get_settings
@@ -22,6 +23,7 @@ from app.core.security import hash_password
 from app.main import ensure_roles
 from app.ml.anomaly_detector import DetectorConfig
 from app.models import Anomaly, Dataset, Investigation, Role, SecurityEvent, User
+from app.rag.embeddings import fetch_onnx_model, onnx_model_present
 from app.research.synthetic import generate
 from app.services import anomaly_service, investigation_service
 from app.services.evidence_service import active_model
@@ -111,6 +113,11 @@ def main() -> int:
         ensure_roles(db)
         admin = seed_admin(db) if (a.all or a.admin) else None
         if a.all or a.knowledge:
+            if get_settings().embedding_backend in ("auto", "onnx") and not onnx_model_present():
+                try:
+                    fetch_onnx_model()
+                except (httpx.HTTPError, OSError, RuntimeError) as exc:
+                    log.warning("semantic embedding model not downloaded (%s); search is keyword-based for now", exc)
             added = seed_knowledge_base(db)
             log.info("knowledge base: %d documents added", len(added))
         if a.all or a.sample_data:

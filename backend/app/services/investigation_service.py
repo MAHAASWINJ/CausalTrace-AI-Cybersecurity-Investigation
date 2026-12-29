@@ -206,6 +206,7 @@ def reconstruct_investigation(db: Session, inv: Investigation) -> dict[str, Any]
         "mean_reliability": round(sum(r.overall for r in rec.reliability.values()) / max(1, len(rec.reliability)), 4),
         "n_conflicting_records": sum(1 for r in rec.reliability.values() if r.contradictions),
         "n_duplicates": sum(1 for e in rec.items if e.is_duplicate),
+        "unexplained": rec.unexplained,
         "timings_ms": rec.timings_ms,
     }
     inv.last_reconstructed_at = datetime.now(UTC)

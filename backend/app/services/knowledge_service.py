@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from langchain_text_splitters import RecursiveCharacterTextSplitter
-from sqlalchemy import delete, select
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
@@ -149,12 +149,21 @@ def _index(db: Session, doc: KnowledgeDocument, text: str) -> None:
 
 
 def reindex(db: Session, doc: KnowledgeDocument) -> KnowledgeDocument:
-    text = "\n\n".join(c.content for c in sorted(doc.chunks, key=lambda c: c.chunk_index))
-    db.execute(delete(DocumentChunk).where(DocumentChunk.document_id == doc.id))
-    db.flush()
-    _index(db, doc, text)
+    """Embed the document's chunks again with the active model. The chunks themselves stay as they are, so
+    earlier citations remain valid."""
+    emb = get_embedder()
+    chunks = sorted(doc.chunks, key=lambda c: c.chunk_index)
+    vectors = emb.embed([f"{doc.title}\n{c.content}" for c in chunks])
+    for c, v in zip(chunks, vectors, strict=True):
+        c.embedding, c.embedding_model = v, emb.name
     db.commit()
     return doc
+
+
+def stale_documents(db: Session) -> list[int]:
+    """Documents that the active embedding model cannot search yet, e.g. after switching models."""
+    return list(db.scalars(select(DocumentChunk.document_id).where(
+        DocumentChunk.embedding_model != get_embedder().name).distinct().order_by(DocumentChunk.document_id)))
 
 
 def seed_knowledge_base(db: Session, directory: Path | None = None) -> list[str]:

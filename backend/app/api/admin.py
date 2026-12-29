@@ -29,6 +29,7 @@ from app.rag.llm import provider_status
 from app.schemas import AdminUserUpdate
 from app.services.anomaly_service import serialize_model
 from app.services.audit_service import audit
+from app.services.job_queue import queue_status
 
 router = APIRouter(prefix="/admin", tags=["administration"])
 STARTED = datetime.now(UTC)
@@ -105,4 +106,5 @@ def system(_: User = Depends(require_admin), db: Session = Depends(get_db)) -> d
                            "flagged_chunks": db.scalar(select(func.count()).select_from(DocumentChunk)
                                                        .where(DocumentChunk.injection_suspected.is_(True))) or 0},
         "llm": provider_status(),
+        "jobs": queue_status(db),
     }

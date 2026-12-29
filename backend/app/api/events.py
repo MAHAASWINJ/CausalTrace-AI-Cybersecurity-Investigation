@@ -4,7 +4,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Literal
 
-from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, Query, Request, UploadFile, status
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile, status
 from fastapi.concurrency import run_in_threadpool
 from sqlalchemy import asc, desc, func, or_, select
 from sqlalchemy.orm import Session, selectinload
@@ -18,13 +18,12 @@ from app.schemas import GenerateRequest, Page
 from app.services.audit_service import audit
 from app.services.evidence_service import active_model, anomaly_map, serialize_event
 from app.services.ingestion_service import (
-    INGEST_PROGRESS,
     IngestionError,
     create_dataset_from_upload,
     ingest_records,
     prepare_upload,
-    run_ingest_job,
 )
+from app.services.job_queue import enqueue, get_progress
 
 router = APIRouter(tags=["events"])
 SORTABLE = {"timestamp": SecurityEvent.timestamp, "severity": SecurityEvent.severity, "event_type": SecurityEvent.event_type,
@@ -50,7 +49,7 @@ async def _read_limited(upload: UploadFile, limit: int) -> bytes:
 
 
 @router.post("/datasets/upload", status_code=status.HTTP_201_CREATED)
-async def upload_dataset(request: Request, background_tasks: BackgroundTasks, file: UploadFile = File(...),
+async def upload_dataset(request: Request, file: UploadFile = File(...),
                          name: str = Form(default=""), description: str = Form(default=""),
                          background: bool = Form(default=False), user: User = Depends(require_analyst),
                          db: Session = Depends(get_db)) -> dict:
@@ -67,15 +66,12 @@ async def upload_dataset(request: Request, background_tasks: BackgroundTasks, fi
             audit(db, "dataset.upload", user_id=user.id, request=request, status="failure",
                   details={"filename": filename, "error": str(exc)})
             raise HTTPException(422, str(exc)) from None
-        job = AnalysisJob(job_type="ingestion", params={"dataset_id": ds.id, "n_records": len(records)},
-                          created_by=user.id)
-        db.add(job)
-        db.commit()
-        INGEST_PROGRESS[job.id] = {"phase": "queued", "done": 0, "total": len(records)}
-        background_tasks.add_task(run_ingest_job, job.id, ds.id, records)
+        serialized = serialize_dataset(ds)
+        job = await run_in_threadpool(enqueue, db, "ingestion", {"dataset_id": ds.id, "n_records": len(records)},
+                                      user.id, content)
         audit(db, "dataset.upload", user_id=user.id, request=request, resource_type="dataset", resource_id=ds.id,
               details={"filename": filename, "records": len(records), "background": True})
-        return {"dataset": serialize_dataset(ds), "job_id": job.id}
+        return {"dataset": serialized, "job_id": job.id}
     try:
         # Ingestion is CPU and database bound; running it off the event loop keeps other requests responsive.
         ds, report = await run_in_threadpool(create_dataset_from_upload, db, name=name.strip() or filename,
@@ -96,7 +92,10 @@ def ingest_job(job_id: int, _: User = Depends(require_viewer), db: Session = Dep
     if j is None or j.job_type != "ingestion":
         raise HTTPException(404, "Job not found")
     ds = db.get(Dataset, j.params.get("dataset_id"))
-    return {"id": j.id, "status": j.status, "error": j.error, "progress": INGEST_PROGRESS.get(j.id),
+    progress = None
+    if j.status in ("queued", "running"):
+        progress = get_progress(j.id) or {"phase": "queued", "done": 0, "total": j.params.get("n_records", 0)}
+    return {"id": j.id, "status": j.status, "error": j.error, "progress": progress,
             "report": (j.result or {}).get("report"), "dataset": serialize_dataset(ds) if ds else None}
 
 
